@@ -74,13 +74,14 @@ version, never the bad one (r1 finding 2).
    preview list. **Plan conflict, reported to Ben, not resolved here** (r1-r3 finding 3): M6(iii) says every request
    a release makes records nothing, but a release can navigate its own tab (or a same-origin popup) to `/a/<app>/`;
    the browser sends the cookie and `Sec-Fetch-Dest: document`, so under the approved definition that counts as an
-   open. C1b builds the approved definition, proves the gap in a test and in the hostile fixture, and the
-   coordinator files a routine Ben item with the recommendation: add "and `Sec-Fetch-Site` is `none` or
+   open. **Held** (Codex r4, four-round stop): no open is counted until Ben decides. The gate takes the rule from
+   deploy configuration `OPEN_RULE` = `plan` (the literal definition) or `fetch-site` (the recommendation below);
+   unset or anything else means opens are not counted at all (previews, gaps and every other part run). Both rules
+   are tested; C1b ships neither as a default. The coordinator files a routine Ben item with the recommendation: add "and `Sec-Fetch-Site` is `none` or
    `cross-site`" (the browser marks a page's own navigation `same-origin`; the page cannot change it), with what it
    would exclude (any same-origin or same-site navigation to the entry, including one started by the user from
    inside a release, and browsers without fetch metadata) and the gap it would leave (a bounce through an outside
-   site). Until Ben decides, opens may include release-made navigations, and M6(iii) is reported unmet for that one
-   case. A *preview* = an authorized
+   site). The hostile fixture runs with each rule and reports the same-origin navigation's effect under each. A *preview* = an authorized
    request for the entry or the link (`?s=`) from a preview-list user agent (iMessage/Apple, WhatsApp, Slack,
    Facebook, Telegram, Discord, X/Twitter fetchers; ordinary Safari, Chrome and in-app browser user agents are not
    previews), counted separately and never as an open; the preview hook runs only after C1a authorizes. Stored per
@@ -91,10 +92,11 @@ version, never the bad one (r1 finding 2).
    can make record nothing, except the navigation-to-the-entry gap above: other methods, unknown paths, asset
    requests with or without a query. Counting is one predicate: (authorized) AND (path is the entry) AND (not a link
    request) AND (`Sec-Fetch-Dest: document`) AND (not a preview UA); the query takes part only through "not a link
-   request". The
+   request". The fetch-metadata clause is `Sec-Fetch-Site` in {`none`, `cross-site`} under `fetch-site` and
+   absent under `plan`. The
    UTC day and time are taken when the request arrives; the D1 write is one atomic upsert (`opens = opens + 1`,
    `last_seen = MAX(...)`), so concurrent opens are not lost and a late-finishing older write cannot lower
-   `last_seen`. Evidence: tests for each definition (incl. a same-origin navigation counted -- the reported gap -- Safari
+   `last_seen`. Evidence: tests for each definition (incl. under each rule, and none counted with `OPEN_RULE` unset; Safari
    UA not a preview, open counted for an unrelated query), UTC day boundary, concurrent and reversed-completion writes, gap on failure, gap failure
    swallowed, schema columns exactly the allowed set, and the D1 adapter's SQL.
 9. **Eventually-consistent KV fake** (M3 F): per-key visibility delays (keys become visible in any order), stale
@@ -107,8 +109,8 @@ version, never the bad one (r1 finding 2).
     Chromium and WebKit, with a real link cookie set through the link flow, tries: script, style, image, font, audio, video,
     iframe, object, `fetch`, XHR, `EventSource`, WebSocket, `sendBeacon`, image beacon, a form post, a dedicated
     worker, a service worker, `<link rel=dns-prefetch|preconnect|prefetch>` (static and inserted), `RTCPeerConnection`
-    with a STUN server, `window.open`, reading the link cookie, a same-origin navigation to the entry (counted today:
-    the reported gap), and finally top navigation to a stand-in studio address. Logging receivers: the outside HTTP+WebSocket
+    with a STUN server, `window.open`, reading the link cookie, a same-origin navigation to the entry (reported per
+    open rule), and finally top navigation to a stand-in studio address. Logging receivers: the outside HTTP+WebSocket
     server with a TCP connection log, the stand-in server, a UDP STUN logger, and **a logging DNS resolver** (r1
     finding 5): a small `getaddrinfo` shim loaded into both browsers (`LD_PRELOAD`; Chromium's built-in DNS client
     is switched off so lookups go through it) that records every name looked up, answers `*.leak.test` with
@@ -131,7 +133,7 @@ version, never the bad one (r1 finding 2).
     engine: no HTTP request, WebSocket or form body reaches the outside server; the
     stand-in receives only the final top-level navigation (and the popup, if the engine opens one) -- nothing else;
     the cookie is unreadable; the service worker registration fails. The stats fake's open count from the
-    same-origin navigation is reported (the gap), not asserted zero. Reported per engine and not failed, because they are the plan's named residuals
+    same-origin navigation is reported for each open rule; with `fetch-site` it must be zero. Reported per engine and not failed, because they are the plan's named residuals
     (navigation; WebRTC/STUN and speculative DNS/connections in browsers that ignore the blocking headers): STUN
     packets, DNS lookups of `*.leak.test` names, TCP connects without a request, the navigation and popup. The report
     is written to `test/hostile/REPORT.md`. The fixture runs in `npm test` and **fails** if Playwright, either engine
@@ -185,10 +187,11 @@ tension a. C2 (repo/pipeline) and C6 (publisher, writes the KV contract above) d
 
 ## Ben moments
 
-One routine item, not blocking this card: the plan conflict between the section 1 open definition and M6(iii) (item
+One routine item; it holds only open counting (item 8), not the rest of the card: the plan conflict between the section 1 open definition and M6(iii) (item
 8), with the recommendation and what it excludes. Kind: measure definition in his approved plan (rules.10.3: changes
 only by his decision). The builder cannot write the Brain in this run, so the coordinator files it (pending until
-then); the card builds the approved definition meanwhile. Otherwise Ben-free: local code, fixtures and local browsers
+then). Until his answer, the card builds and tests everything else and leaves open counting switched off;
+the card stays open on that item (instruction.park-and-continue step 3). Otherwise Ben-free: local code, fixtures and local browsers
 only. The release residual itself is Ben's call N1 (filed, 16c8e2f5); this card only measures it.
 
 ## Deviations from the plan
@@ -210,3 +213,10 @@ only. The release residual itself is Ben's call N1 (filed, 16c8e2f5); this card 
    client off so lookups reach the shim. That is a measurement condition, not the shipped browser's: whether real
    Chrome's own client behaves the same is unproven here, and the report says so; the per-browser positive controls
    show what this setup does observe.
+
+## Review status
+
+Codex rounds: r1 6 fix-now; r2 4; r3 2; r4 1 (REVIEW-codex-C1b-r1..r4.md). Four rounds reached, so the review stops
+(instruction.review-rounds-until-aligned). Open: r4 finding 1 -- the open definition vs M6(iii) is Ben's decision
+(rules.10.3); handled by holding open counting (item 8, `OPEN_RULE` unset) and the Ben item above. Everything else
+r4 confirmed resolved. Build proceeds on the unaffected parts only.
