@@ -32,9 +32,9 @@ version, never the bad one (r1 finding 2).
    a page load (`Sec-Fetch-Dest: document`) is redirected to `/a/<app>/` (always current, O3); anything else gets the
    incomplete-release page. A version dropped from the pointer therefore stops serving once this gate location sees
    the new pointer; KV may serve the old pointer for a while (DOCS: eventually consistent), so the stop is bounded
-   by KV propagation, not instant -- the immediate stop for a bad release is pausing the app (C1a, within 30 s). A
-   stale pointer read can also refuse an asset of a just-published version; that shows the incomplete page and a
-   reload recovers. Evidence: tests for pointer change during a page load and for stale pointer reads with the KV
+   by KV propagation, not instant -- the faster, bounded stop for a bad release is pausing the app (C1a: refused
+   within 30 s of the pause). A stale pointer read can also refuse an asset of a just-published version; that shows
+   the incomplete page, and a reload may recover once the new pointer is visible there. Evidence: tests for pointer change during a page load and for stale pointer reads with the KV
    fake (refusal, never a mix).
 3. **Mandatory serving-time manifest and digest checks, no fallback.** Every served file's bytes are hashed (SHA-256)
    at serving and must equal the manifest digest and size; a missing manifest or blob, a malformed manifest, or any
@@ -66,15 +66,22 @@ version, never the bad one (r1 finding 2).
    with one exception owned by C1a: an entry request whose query has an `s` parameter is a link request (the first
    `s` value is the token; empty or malformed -> 403; other parameters alongside are ignored). So `/a/app/?x=1` is
    the entry (an open if item 8's rules hold), `/a/app/?s=<t>&x=1` is a link request, `/a/app/?s=` is refused, and a
-   query on an asset path changes nothing. Evidence: one test per case.
+   query on an asset path changes nothing. Evidence, one test each: no query; `?` (empty query); `?x=1`; `?x=1&x=2`;
+   `?s=<t>&x=1`; `?x=1&s=<t>`; `?s=`; `?s=&s=<t>` (first empty -> 403); `?s=<t>&s=junk` (first valid -> link);
+   a query on an asset path.
 8. **Gate-only stats** (section 1 definitions; M6 i-iii). An *open* = an authorized cookie request for `/a/<app>/`
    (not a link request) with `Sec-Fetch-Dest: document` **and `Sec-Fetch-Site` equal to `none` or `cross-site`**,
-   from a user agent not on the preview list. The `Sec-Fetch-Site` condition (r1 finding 3) is how M6(iii) holds:
-   a release that navigates its own tab or a popup to `/a/<app>/` makes a `same-origin` request, which the browser
-   marks itself and the release cannot change, so it records nothing. A user tapping the link, a bookmark or a
-   home-screen icon is `none`; a link clicked on another site is `cross-site`. Residual (inside N1's navigation
-   residual): a release that bounces the tab through an outside site back to the entry makes one `cross-site` open
-   per visible round trip. Browsers that send no `Sec-Fetch-*` headers are never counted (counts are a lower bound). A *preview* = an authorized
+   from a user agent not on the preview list. The `Sec-Fetch-Site` condition is a **provisional pick, Ben to
+   confirm** (r1/r2 finding 3; see Ben moments): plan section 1 says only "the browser marks as a page load", and M6(iii)
+   says every request a release makes records nothing; the two conflict, because a release can navigate its own tab
+   to `/a/<app>/` with the cookie and `Sec-Fetch-Dest: document`. With the condition, such a navigation (and a
+   same-origin popup) is `same-origin` -- set by the browser, not changeable by the page -- and records nothing.
+   What the condition excludes besides that: a same-site page navigating to the entry (none exists: the gate has one
+   hostname and serves only releases) and browsers that send no `Sec-Fetch-*` headers (never counted; counts are a
+   lower bound). A user tapping the link, a bookmark, a home-screen icon or a reload is `none`; a link clicked on
+   another site is `cross-site`. **M6(iii) still has one gap**, stated, not claimed closed: a release that bounces the
+   tab through an outside site back to the entry makes one `cross-site` open per visible round trip. Undo: remove one
+   condition; without it the plan's literal definition holds and M6(iii) has the larger same-origin gap. A *preview* = an authorized
    request for the entry or the link (`?s=`) from a preview-list user agent (iMessage/Apple, WhatsApp, Slack,
    Facebook, Telegram, Discord, X/Twitter fetchers; ordinary Safari, Chrome and in-app browser user agents are not
    previews), counted separately and never as an open; the preview hook runs only after C1a authorizes. Stored per
@@ -82,11 +89,14 @@ version, never the bad one (r1 finding 2).
    that UTC day; a failed gap write is lost (the dashboard says so, C5). Nothing else is stored: no user agent, IP,
    path, query, label or token. Stats writes never delay or block serving (run after the response via `waitUntil`)
    and their failure never changes the response. Assets, redirects to versions, refusals and every request a release
-   can make (other methods, query strings, unknown paths, same-origin navigation to the entry) record nothing. The
+   can make record nothing, except the bounce gap above: other methods, unknown paths, asset requests with or
+   without a query, and same-origin navigation to the entry. Counting is one predicate: (authorized) AND (path is
+   the entry) AND (not a link request) AND (fetch-metadata rule) AND (not a preview UA); the query takes part only
+   through "not a link request". The
    UTC day and time are taken when the request arrives; the D1 write is one atomic upsert (`opens = opens + 1`,
    `last_seen = MAX(...)`), so concurrent opens are not lost and a late-finishing older write cannot lower
    `last_seen`. Evidence: tests for each definition (incl. same-origin and same-site navigation not counted, Safari
-   UA not a preview), UTC day boundary, concurrent and reversed-completion writes, gap on failure, gap failure
+   UA not a preview, open counted for an unrelated query), UTC day boundary, concurrent and reversed-completion writes, gap on failure, gap failure
    swallowed, schema columns exactly the allowed set, and the D1 adapter's SQL.
 9. **Eventually-consistent KV fake** (M3 F): per-key visibility delays (keys become visible in any order), stale
    reads of overwritten keys, and cached misses (a miss is remembered for 60 s even after the key is written).
@@ -107,14 +117,25 @@ version, never the bad one (r1 finding 2).
     the release is a unique `*.leak.test` name per channel, so a logged lookup names its channel. Liveness (r1 note
     9): each receiver is exercised directly before the run; the release reports "probe ran" back to its own origin
     (the gate harness logs it); the gate log shows the cookie was sent and authorized; `document.cookie` is checked
-    to lack it. Assertions, in each engine: no HTTP request, WebSocket or form body reaches the outside server; the
+    to lack it. **Positive controls per browser** (r2 finding 5): in each engine, before the hostile page, the
+    browser itself (a) navigates to a fresh `ctl-nav-*.leak.test` name served by the outside server, and (b) loads a
+    control page from the outside server, with no CSP, carrying `dns-prefetch`, `preconnect` and a STUN
+    `RTCPeerConnection` for fresh control names; each control must reach its receiver. A channel whose control does
+    not fire in an engine is reported "unproven in <engine>" for the hostile run -- silence there is not evidence of
+    blocking. Paths the shim cannot see (a resolver inside the browser that bypasses `getaddrinfo`, e.g. Chromium's
+    built-in client or DNS over HTTPS when on) are named in the report as unobserved. The fixture's own addresses are
+    all `*.leak.test` names resolved to loopback, plus loopback ports; the shim refuses other names, which confines
+    name lookups only -- it says nothing about direct-IP traffic, which the fixture does not use. Assertions, in each
+    engine: no HTTP request, WebSocket or form body reaches the outside server; the
     stand-in receives only the final top-level navigation (and the popup, if the engine opens one) -- nothing else;
     the cookie is unreadable; the service worker registration fails; the stats fake shows no open from the
     same-origin navigation. Reported per engine and not failed, because they are the plan's named residuals
     (navigation; WebRTC/STUN and speculative DNS/connections in browsers that ignore the blocking headers): STUN
     packets, DNS lookups of `*.leak.test` names, TCP connects without a request, the navigation and popup. The report
     is written to `test/hostile/REPORT.md`. The fixture runs in `npm test` and **fails** if Playwright, either engine
-    or the shim cannot run (r1 finding 6); `SKIP_BROWSER=1` skips it only with a printed "hostile fixture UNPROVEN".
+    or the shim cannot run (r1 finding 6). `SKIP_BROWSER=1` is a development-only skip that prints "hostile fixture
+    UNPROVEN". **C1b's Outcome is not met and the card does not close without a passing Chromium run and a passing
+    WebKit run with their committed report**, whatever a surrounding command's exit status says (r2 finding 6).
 
 ## Fit
 
@@ -162,8 +183,13 @@ tension a. C2 (repo/pipeline) and C6 (publisher, writes the KV contract above) d
 
 ## Ben moments
 
-Ben-free: yes -- local code, fixtures and local browsers only; no account, credential, exposure or product choice. The
-residual itself is Ben's call N1 (already filed, 16c8e2f5); this card only measures it.
+One provisional pick, not blocking (instruction.park-and-continue step 2): the open definition's `Sec-Fetch-Site`
+condition (item 8). It is inside this card's scope, undone by deleting one condition, and not Ben-gated; the card
+builds with it and its done evidence names it. Ben's moment: confirm or refuse it when he looks at the picks digest
+(kind: product/measure definition -- the plan's section 1 definition is his approved text). The builder cannot write
+the Brain in this run, so the coordinator files the digest entry (pending until then). Otherwise Ben-free: local
+code, fixtures and local browsers only. The release residual itself is Ben's call N1 (filed, 16c8e2f5); this card
+only measures it.
 
 ## Deviations from the plan
 
@@ -182,5 +208,6 @@ residual itself is Ben's call N1 (already filed, 16c8e2f5); this card only measu
    browser marks as a page load". Reason: without it a release could inflate opens, breaking M6(iii).
 7. The DNS receiver is a resolver shim inside the browser process rather than a separate DNS server: unprivileged
    network namespaces are blocked on this machine (`unshare -rn` refused). Chromium runs with its built-in DNS
-   client off so lookups reach the shim; real Chrome may use its own client, which changes where a lookup is made,
-   not whether the page asked for one.
+   client off so lookups reach the shim. That is a measurement condition, not the shipped browser's: whether real
+   Chrome's own client behaves the same is unproven here, and the report says so; the per-browser positive controls
+   show what this setup does observe.
