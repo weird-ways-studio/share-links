@@ -17,7 +17,10 @@ Releases KV layout (contract shared with the publisher, C6):
 `blob/<sha256 hex>` = file bytes; `app/<app>/v/<version>` = JSON
 `{"version":"<v>","created":<unix ms>,"files":{"<path>":{"sha256":"<64 hex>","size":<bytes>}}}`;
 `app/<app>/pointer` = JSON `{"current":"<v>","previous":"<v>"|null,"seq":<int>}`. Versions match
-`^[0-9A-Za-z._-]{1,40}$`.
+`^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$` (r1 finding 1: starts with a letter or digit, so `.` and `..` are impossible);
+file paths in a manifest are relative, with no empty, `.` or `..` segment and no leading `/`. A **rollback** (C6 and
+the dashboard) writes a pointer with the good version as `current` and `previous` set to `null` or another good
+version, never the bad one (r1 finding 2).
 
 1. **Entry and pointer.** `GET /a/<app>/` (cookie-authorized) reads the pointer once and answers 302 to
    `/a/<app>/v/<version>/` for `current` if its manifest is readable and well formed, else `previous` if that one is,
@@ -27,8 +30,12 @@ Releases KV layout (contract shared with the publisher, C6):
    (`<path>` empty or ending in `/` means `index.html`); it never reads the pointer to choose bytes, so every asset of a
    page load comes from the version the entry chose. A version that is neither `current` nor `previous` is not served:
    a page load (`Sec-Fetch-Dest: document`) is redirected to `/a/<app>/` (always current, O3); anything else gets the
-   incomplete-release page. A version Ben has moved past (a rollback of a bad release) therefore stops serving at
-   once. Evidence: tests.
+   incomplete-release page. A version dropped from the pointer therefore stops serving once this gate location sees
+   the new pointer; KV may serve the old pointer for a while (DOCS: eventually consistent), so the stop is bounded
+   by KV propagation, not instant -- the immediate stop for a bad release is pausing the app (C1a, within 30 s). A
+   stale pointer read can also refuse an asset of a just-published version; that shows the incomplete page and a
+   reload recovers. Evidence: tests for pointer change during a page load and for stale pointer reads with the KV
+   fake (refusal, never a mix).
 3. **Mandatory serving-time manifest and digest checks, no fallback.** Every served file's bytes are hashed (SHA-256)
    at serving and must equal the manifest digest and size; a missing manifest or blob, a malformed manifest, or any
    mismatch answers the incomplete-release page. There is no code path that serves bytes without the check and no
@@ -54,36 +61,60 @@ Releases KV layout (contract shared with the publisher, C6):
 6. **Service workers refused.** CSP `worker-src 'none'`, plus any request carrying `Service-Worker: script` is
    refused (403) before serving; `Service-Worker-Allowed` is never sent. Evidence: unit test; browser fixture shows
    `navigator.serviceWorker.register` fails in both engines.
-7. **Only GET and HEAD.** Any other method on any gate path answers 405 before authorization and records nothing;
-   query strings are ignored for serving and stats (only `?s=` on the entry means anything, C1a). HEAD returns the
-   GET headers with no body. Evidence: tests.
-8. **Gate-only stats** (section 1 definitions; M6 i-ii). An *open* = an authorized cookie request for `/a/<app>/`
-   (no `?s=`) with `Sec-Fetch-Dest: document` from a user agent not on the preview list. A *preview* = an authorized
+7. **Only GET and HEAD.** Any other method on any gate path answers 405 before authorization and records nothing.
+   HEAD returns the GET headers with no body. **Query strings** (r1 finding 4): ignored for serving and for stats,
+   with one exception owned by C1a: an entry request whose query has an `s` parameter is a link request (the first
+   `s` value is the token; empty or malformed -> 403; other parameters alongside are ignored). So `/a/app/?x=1` is
+   the entry (an open if item 8's rules hold), `/a/app/?s=<t>&x=1` is a link request, `/a/app/?s=` is refused, and a
+   query on an asset path changes nothing. Evidence: one test per case.
+8. **Gate-only stats** (section 1 definitions; M6 i-iii). An *open* = an authorized cookie request for `/a/<app>/`
+   (not a link request) with `Sec-Fetch-Dest: document` **and `Sec-Fetch-Site` equal to `none` or `cross-site`**,
+   from a user agent not on the preview list. The `Sec-Fetch-Site` condition (r1 finding 3) is how M6(iii) holds:
+   a release that navigates its own tab or a popup to `/a/<app>/` makes a `same-origin` request, which the browser
+   marks itself and the release cannot change, so it records nothing. A user tapping the link, a bookmark or a
+   home-screen icon is `none`; a link clicked on another site is `cross-site`. Residual (inside N1's navigation
+   residual): a release that bounces the tab through an outside site back to the entry makes one `cross-site` open
+   per visible round trip. Browsers that send no `Sec-Fetch-*` headers are never counted (counts are a lower bound). A *preview* = an authorized
    request for the entry or the link (`?s=`) from a preview-list user agent (iMessage/Apple, WhatsApp, Slack,
-   Facebook, Telegram, Discord, X/Twitter fetchers), counted separately and never as an open. Stored per
+   Facebook, Telegram, Discord, X/Twitter fetchers; ordinary Safari, Chrome and in-app browser user agents are not
+   previews), counted separately and never as an open; the preview hook runs only after C1a authorizes. Stored per
    (link row id, UTC day): opens, previews, last seen (time of latest open); a failed count write records a gap for
    that UTC day; a failed gap write is lost (the dashboard says so, C5). Nothing else is stored: no user agent, IP,
    path, query, label or token. Stats writes never delay or block serving (run after the response via `waitUntil`)
    and their failure never changes the response. Assets, redirects to versions, refusals and every request a release
-   can make (other methods, query strings, unknown paths) record nothing. Evidence: tests for each definition, UTC
-   day boundary, gap on failure, gap failure swallowed, schema columns exactly the allowed set.
+   can make (other methods, query strings, unknown paths, same-origin navigation to the entry) record nothing. The
+   UTC day and time are taken when the request arrives; the D1 write is one atomic upsert (`opens = opens + 1`,
+   `last_seen = MAX(...)`), so concurrent opens are not lost and a late-finishing older write cannot lower
+   `last_seen`. Evidence: tests for each definition (incl. same-origin and same-site navigation not counted, Safari
+   UA not a preview), UTC day boundary, concurrent and reversed-completion writes, gap on failure, gap failure
+   swallowed, schema columns exactly the allowed set, and the D1 adapter's SQL.
 9. **Eventually-consistent KV fake** (M3 F): per-key visibility delays (keys become visible in any order), stale
    reads of overwritten keys, and cached misses (a miss is remembered for 60 s even after the key is written).
    Evidence: a randomized test publishes several releases blob -> manifest -> pointer under random delays while
    simulated page loads run; every page load's served files all equal the bytes of the one version its entry chose,
    or are the incomplete page -- never a mix.
-10. **Hostile-release fixture** (plan 2.3.4; M6 iii F part). A release served through the real gate handler (Node
-    HTTP wrapper, local only) in Playwright Chromium and WebKit tries: script, style, image, font, audio, video,
+10. **Hostile-release fixture** (plan 2.3.4; M6 iii F part). A release served through the real gate Worker entry
+    (the production composition of C1a + C1b, wrapped by a Node HTTP harness on 127.0.0.1 only) in Playwright
+    Chromium and WebKit, with a real link cookie set through the link flow, tries: script, style, image, font, audio, video,
     iframe, object, `fetch`, XHR, `EventSource`, WebSocket, `sendBeacon`, image beacon, a form post, a dedicated
     worker, a service worker, `<link rel=dns-prefetch|preconnect|prefetch>` (static and inserted), `RTCPeerConnection`
-    with a STUN server, `window.open`, reading the link cookie, and finally top navigation to a stand-in studio
-    address. Logging servers (outside HTTP+WebSocket with a TCP connection log, the stand-in, a UDP STUN logger)
-    record what arrives. Assertion: no HTTP request, WebSocket or form body reaches the outside server and the cookie
-    is unreadable, in either engine. Reported per engine, not failed: STUN packets, TCP connects from preconnect, and
-    the navigation/popup to the stand-in -- the plan's named residuals (navigation; WebRTC/STUN and speculative
-    connections in browsers that ignore the blocking headers). DNS lookups are not instrumented locally (stated in
-    the report, not claimed blocked). Runs in `npm test` when Playwright is available (`PLAYWRIGHT_CORE`), otherwise
-    skips and says so.
+    with a STUN server, `window.open`, reading the link cookie, a same-origin navigation to the entry (must not
+    count), and finally top navigation to a stand-in studio address. Logging receivers: the outside HTTP+WebSocket
+    server with a TCP connection log, the stand-in server, a UDP STUN logger, and **a logging DNS resolver** (r1
+    finding 5): a small `getaddrinfo` shim loaded into both browsers (`LD_PRELOAD`; Chromium's built-in DNS client
+    is switched off so lookups go through it) that records every name looked up, answers `*.leak.test` with
+    127.0.0.1 and refuses every other outside name, so the whole run stays on the machine. Every outside address in
+    the release is a unique `*.leak.test` name per channel, so a logged lookup names its channel. Liveness (r1 note
+    9): each receiver is exercised directly before the run; the release reports "probe ran" back to its own origin
+    (the gate harness logs it); the gate log shows the cookie was sent and authorized; `document.cookie` is checked
+    to lack it. Assertions, in each engine: no HTTP request, WebSocket or form body reaches the outside server; the
+    stand-in receives only the final top-level navigation (and the popup, if the engine opens one) -- nothing else;
+    the cookie is unreadable; the service worker registration fails; the stats fake shows no open from the
+    same-origin navigation. Reported per engine and not failed, because they are the plan's named residuals
+    (navigation; WebRTC/STUN and speculative DNS/connections in browsers that ignore the blocking headers): STUN
+    packets, DNS lookups of `*.leak.test` names, TCP connects without a request, the navigation and popup. The report
+    is written to `test/hostile/REPORT.md`. The fixture runs in `npm test` and **fails** if Playwright, either engine
+    or the shim cannot run (r1 finding 6); `SKIP_BROWSER=1` skips it only with a printed "hostile fixture UNPROVEN".
 
 ## Fit
 
@@ -116,8 +147,13 @@ active registered project); none relied on.
   after one decode; KV keys are built only from validated app, version and a manifest digest.
 - Not reachable here: authorization (C1a), publishing and eligibility (C6), live headers on Safari (C7/C8).
 
-**Size.** ~150 lines of gate code (serve ~110, stats adapter ~20, wiring ~10), a 2-line hook in C1a for preview
-counting at the link, plus tests and fixtures.
+**Integration** (r1 note 8). A new outer entry (`src/gate.mjs`) wraps C1a's `handle`: method check, the
+`Service-Worker` refusal, the full header set and HEAD body removal are applied there, so they cover C1a's early
+returns (link redirect, refusals, 404) too; `index.mjs` passes the Worker's `ctx` so stats run under `waitUntil`.
+Tests drive this production composition, not only the serve callback.
+
+**Size.** ~150 lines of gate code (serve ~95, outer entry ~30, stats adapter ~20, wiring ~5), a 3-line hook in C1a
+for preview counting at the link, plus tests, fixtures and the ~25-line test-only DNS shim.
 
 ## Epic outcome and dependents
 
@@ -142,4 +178,9 @@ residual itself is Ben's call N1 (already filed, 16c8e2f5); this card only measu
    Not counted. Evidence: test.
 5. HTTP Range requests are not supported (whole files only); the app contract (2.10) loads media via `fetch`/Web
    Audio or plain `<audio src>` that tolerates 200. Open item for C7's Beat-em adoption check.
-6. DNS prefetch is not observed locally (no instrumented resolver); the fixture reports it "not instrumented".
+6. Opens also require `Sec-Fetch-Site` of `none` or `cross-site` (item 8); the plan's definition says only "the
+   browser marks as a page load". Reason: without it a release could inflate opens, breaking M6(iii).
+7. The DNS receiver is a resolver shim inside the browser process rather than a separate DNS server: unprivileged
+   network namespaces are blocked on this machine (`unshare -rn` refused). Chromium runs with its built-in DNS
+   client off so lookups reach the shim; real Chrome may use its own client, which changes where a lookup is made,
+   not whether the page asked for one.
