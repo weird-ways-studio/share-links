@@ -78,7 +78,7 @@ version, never the bad one (r1 finding 2).
    same-origin popup) is `same-origin` -- set by the browser, not changeable by the page -- and records nothing.
    What the condition excludes besides that: a same-site page navigating to the entry (none exists: the gate has one
    hostname and serves only releases) and browsers that send no `Sec-Fetch-*` headers (never counted; counts are a
-   lower bound). A user tapping the link, a bookmark, a home-screen icon or a reload is `none`; a link clicked on
+   lower bound). A user tapping the link, a bookmark or a home-screen icon is `none` (a reload lands on the versioned page, never the entry); a link clicked on
    another site is `cross-site`. **M6(iii) still has one gap**, stated, not claimed closed: a release that bounces the
    tab through an outside site back to the entry makes one `cross-site` open per visible round trip. Undo: remove one
    condition; without it the plan's literal definition holds and M6(iii) has the larger same-origin gap. A *preview* = an authorized
