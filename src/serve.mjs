@@ -7,17 +7,18 @@ import { sha256Hex } from './token.mjs';
 export const VERSION = /^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$/;
 const HEX = /^[0-9a-f]{64}$/;
 export const INCOMPLETE_TEXT = 'This app is being updated. Please try again in a minute.';
-const TYPES = {
+const TYPES = new Map(Object.entries({
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8', json: 'application/json', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon',
   mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', mp4: 'video/mp4', webm: 'video/webm',
   woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf',
-};
-export const contentType = (path) => TYPES[/\.([a-z0-9]+)$/.exec(path)?.[1]] ?? 'application/octet-stream';
+}));
+export const contentType = (path) => TYPES.get(/\.([a-z0-9]+)$/.exec(path)?.[1]) ?? 'application/octet-stream';
 
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNat = (v) => Number.isSafeInteger(v) && v >= 0;
+const isVersion = (v) => typeof v === 'string' && VERSION.test(v);
 const goodPath = (p) => p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
 const plain = (status, body, extra = {}) =>
   new Response(body, { status, headers: { 'content-type': 'text/plain; charset=utf-8', ...extra } });
@@ -26,7 +27,7 @@ const notFound = () => plain(404, 'Not found.');
 const redirect = (location) => new Response(null, { status: 302, headers: { location } });
 
 function validPointer(p) {
-  return isObj(p) && VERSION.test(p.current) && (p.previous === null || VERSION.test(p.previous)) && isNat(p.seq);
+  return isObj(p) && isVersion(p.current) && (p.previous === null || isVersion(p.previous)) && isNat(p.seq);
 }
 function validManifest(m, version) {
   if (!isObj(m) || m.version !== version || !isNat(m.created) || !isObj(m.files)) return false;
@@ -41,7 +42,9 @@ export function createServe({ releases }) {
     try { return JSON.parse(t); } catch { return null; }
   }
   const pointer = async (app) => { const p = await readJson(`app/${app}/pointer`); return validPointer(p) ? p : null; };
-  const manifest = async (app, v) => { const m = await readJson(`app/${app}/v/${v}`); return validManifest(m, v) ? m : null; };
+  const manifest = async (app, v) => { // a read error counts as unreadable, so the entry can still try previous
+    try { const m = await readJson(`app/${app}/v/${v}`); return validManifest(m, v) ? m : null; } catch { return null; }
+  };
 
   async function entry(app) {
     const p = await pointer(app);

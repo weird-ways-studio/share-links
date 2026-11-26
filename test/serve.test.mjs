@@ -1,7 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorker, SECURITY_HEADERS, CSP } from '../src/gate.mjs';
-import { INCOMPLETE_TEXT, VERSION } from '../src/serve.mjs';
+import { INCOMPLETE_TEXT, VERSION, contentType } from '../src/serve.mjs';
 import { DENY_TEXT, UNAVAILABLE_TEXT } from '../src/gate-auth.mjs';
 import { sha256Hex } from '../src/token.mjs';
 import { FakeRegistry } from './fake-registry.mjs';
@@ -98,6 +98,9 @@ test('content type comes from the gate\'s extension table, never from the releas
   assertSecure(bin, 'payload.bin');
   assert.equal((await get('/a/hello/v/2/trick.js.html')).headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal((await get('/a/hello/v/2/noext')).headers.get('content-type'), 'application/octet-stream');
+  for (const p of ['x.constructor', 'x.toString', 'x.__proto__', 'x.hasOwnProperty']) {
+    assert.equal(contentType(p), 'application/octet-stream', p);
+  }
 });
 
 test('an unreadable current manifest falls back to previous at the entry; neither -> the incomplete page', async () => {
@@ -108,6 +111,8 @@ test('an unreadable current manifest falls back to previous at the entry; neithe
   kv.put('app/hello/pointer', JSON.stringify({ current: '3', previous: null, seq: 3 }));
   await assertIncomplete(await doc('/a/hello/'), 'no previous');
   for (const bad of ['{', '"1"', '{"current":"..","previous":null,"seq":1}', '{"current":"1","previous":null}',
+    '{"current":"1","seq":1}', '{"current":1,"previous":null,"seq":1}', '{"current":"1","previous":1,"seq":1}',
+    '{"current":null,"previous":"1","seq":1}', '[]',
     '{"current":"1","previous":"","seq":1}', '{"current":"1","previous":null,"seq":-1}']) {
     kv.put('app/hello/pointer', bad);
     await assertIncomplete(await doc('/a/hello/'), `pointer ${bad}`);
@@ -147,6 +152,16 @@ test('serving-time digest check: corrupt, short, missing blobs and bad manifests
   }
   kv.put('app/hello/v/1', '{not json');
   await assertIncomplete(await get('/a/hello/v/1/a.js'), 'unparsable manifest');
+});
+
+test('a read error on the current manifest still falls back to a readable previous at the entry', async () => {
+  await publish(kv, 'hello', '2', FILES, { previous: '1', seq: 2 });
+  const real = kv.get.bind(kv);
+  kv.get = (key, type) => (key === 'app/hello/v/2' ? Promise.reject(new Error('kv blip')) : real(key, type));
+  assert.equal((await doc('/a/hello/')).headers.get('location'), '/a/hello/v/1/');
+  await assertIncomplete(await get('/a/hello/v/2/a.js'), 'the failing version serves nothing');
+  kv.get = (key, type) => (key === 'app/hello/pointer' ? real(key, type) : Promise.reject(new Error('x')));
+  await assertIncomplete(await doc('/a/hello/'), 'both manifests fail');
 });
 
 test('a KV error serves nothing', async () => {
@@ -320,6 +335,28 @@ test('the UTC day and time are taken when the request arrives, not when the writ
   await doc('/a/hello/');
   assert.deepEqual(stats.rows.map((r) => [r.day, r.t]),
     [['2027-01-10', Date.UTC(2027, 0, 10, 23, 59, 59, 999)], ['2027-01-11', Date.UTC(2027, 0, 11)]]);
+});
+
+test('the day and time are the arrival instant even when authorization runs across midnight', async () => {
+  clock = Date.UTC(2027, 0, 10, 23, 59, 59, 990);
+  reg.hold = true;
+  const pendingRes = doc('/a/hello/');
+  await reg.untilPending(1);
+  clock = Date.UTC(2027, 0, 11, 0, 0, 0, 5); // the registry read returns after midnight
+  reg.release();
+  assert.equal((await pendingRes).status, 302);
+  await settle();
+  assert.deepEqual(stats.rows.map((r) => [r.day, r.t]), [['2027-01-10', Date.UTC(2027, 0, 10, 23, 59, 59, 990)]]);
+});
+
+test('a same-origin or same-site request with a preview User-Agent is the release, not a preview', async () => {
+  for (const site of ['same-origin', 'same-site']) {
+    await get('/a/hello/', { headers: { 'user-agent': IMESSAGE, 'sec-fetch-site': site, 'sec-fetch-dest': 'empty' } });
+    await worker(new Request(`${ORIGIN}/a/hello/?s=${token}`, { headers: { 'user-agent': IMESSAGE, 'sec-fetch-site': site } }), ctx);
+  }
+  await get('/a/hello/', { headers: { 'user-agent': IMESSAGE, 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'document' } });
+  await settle();
+  assert.deepEqual(stats.rows.map((r) => r.kind), ['preview'], 'only the cross-site one');
 });
 
 test('a failed count records a gap for that UTC day; a failed gap is swallowed; serving never changes', async () => {

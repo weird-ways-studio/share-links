@@ -31,8 +31,9 @@ const plain = (status, body) => new Response(body, { status, headers: { 'content
 export function createWorker({ registry, releases, stats, generation, openRule, now = () => Date.now() }) {
   const gate = createGate({ registry, generation, now });
   const serve = createServe({ releases });
-  const counter = createCounter({ stats, openRule, now });
+  const counter = createCounter({ stats, openRule });
   return async function fetch(request, ctx) {
+    const t = now(); // arrival time: the UTC day and last seen never depend on how long authorization took
     const later = (p) => { if (p) ctx?.waitUntil?.(p); };
     const { method, headers } = request;
     let res;
@@ -41,8 +42,8 @@ export function createWorker({ registry, releases, stats, generation, openRule, 
       res = plain(403, 'Not allowed.');
     } else {
       res = await gate.handle(request,
-        (req, info) => { later(counter.entry(req, info)); return serve(req, info); },
-        (req, info) => later(counter.link(req, info)));
+        (req, info) => { later(counter.entry(req, info, t)); return serve(req, info); },
+        (req, info) => later(counter.link(req, info, t)));
     }
     return secure(res, method === 'HEAD');
   };
