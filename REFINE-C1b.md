@@ -69,19 +69,18 @@ version, never the bad one (r1 finding 2).
    query on an asset path changes nothing. Evidence, one test each: no query; `?` (empty query); `?x=1`; `?x=1&x=2`;
    `?s=<t>&x=1`; `?x=1&s=<t>`; `?s=`; `?s=&s=<t>` (first empty -> 403); `?s=<t>&s=junk` (first valid -> link);
    a query on an asset path.
-8. **Gate-only stats** (section 1 definitions; M6 i-iii). An *open* = an authorized cookie request for `/a/<app>/`
-   (not a link request) with `Sec-Fetch-Dest: document` **and `Sec-Fetch-Site` equal to `none` or `cross-site`**,
-   from a user agent not on the preview list. The `Sec-Fetch-Site` condition is a **provisional pick, Ben to
-   confirm** (r1/r2 finding 3; see Ben moments): plan section 1 says only "the browser marks as a page load", and M6(iii)
-   says every request a release makes records nothing; the two conflict, because a release can navigate its own tab
-   to `/a/<app>/` with the cookie and `Sec-Fetch-Dest: document`. With the condition, such a navigation (and a
-   same-origin popup) is `same-origin` -- set by the browser, not changeable by the page -- and records nothing.
-   What the condition excludes besides that: a same-site page navigating to the entry (none exists: the gate has one
-   hostname and serves only releases) and browsers that send no `Sec-Fetch-*` headers (never counted; counts are a
-   lower bound). A user tapping the link, a bookmark or a home-screen icon is `none` (a reload lands on the versioned page, never the entry); a link clicked on
-   another site is `cross-site`. **M6(iii) still has one gap**, stated, not claimed closed: a release that bounces the
-   tab through an outside site back to the entry makes one `cross-site` open per visible round trip. Undo: remove one
-   condition; without it the plan's literal definition holds and M6(iii) has the larger same-origin gap. A *preview* = an authorized
+8. **Gate-only stats** (section 1 definitions; M6 i-iii). An *open* is exactly the plan's definition: an authorized
+   cookie request for `/a/<app>/` (not a link request) with `Sec-Fetch-Dest: document`, from a user agent not on the
+   preview list. **Plan conflict, reported to Ben, not resolved here** (r1-r3 finding 3): M6(iii) says every request
+   a release makes records nothing, but a release can navigate its own tab (or a same-origin popup) to `/a/<app>/`;
+   the browser sends the cookie and `Sec-Fetch-Dest: document`, so under the approved definition that counts as an
+   open. C1b builds the approved definition, proves the gap in a test and in the hostile fixture, and the
+   coordinator files a routine Ben item with the recommendation: add "and `Sec-Fetch-Site` is `none` or
+   `cross-site`" (the browser marks a page's own navigation `same-origin`; the page cannot change it), with what it
+   would exclude (any same-origin or same-site navigation to the entry, including one started by the user from
+   inside a release, and browsers without fetch metadata) and the gap it would leave (a bounce through an outside
+   site). Until Ben decides, opens may include release-made navigations, and M6(iii) is reported unmet for that one
+   case. A *preview* = an authorized
    request for the entry or the link (`?s=`) from a preview-list user agent (iMessage/Apple, WhatsApp, Slack,
    Facebook, Telegram, Discord, X/Twitter fetchers; ordinary Safari, Chrome and in-app browser user agents are not
    previews), counted separately and never as an open; the preview hook runs only after C1a authorizes. Stored per
@@ -89,13 +88,13 @@ version, never the bad one (r1 finding 2).
    that UTC day; a failed gap write is lost (the dashboard says so, C5). Nothing else is stored: no user agent, IP,
    path, query, label or token. Stats writes never delay or block serving (run after the response via `waitUntil`)
    and their failure never changes the response. Assets, redirects to versions, refusals and every request a release
-   can make record nothing, except the bounce gap above: other methods, unknown paths, asset requests with or
-   without a query, and same-origin navigation to the entry. Counting is one predicate: (authorized) AND (path is
-   the entry) AND (not a link request) AND (fetch-metadata rule) AND (not a preview UA); the query takes part only
-   through "not a link request". The
+   can make record nothing, except the navigation-to-the-entry gap above: other methods, unknown paths, asset
+   requests with or without a query. Counting is one predicate: (authorized) AND (path is the entry) AND (not a link
+   request) AND (`Sec-Fetch-Dest: document`) AND (not a preview UA); the query takes part only through "not a link
+   request". The
    UTC day and time are taken when the request arrives; the D1 write is one atomic upsert (`opens = opens + 1`,
    `last_seen = MAX(...)`), so concurrent opens are not lost and a late-finishing older write cannot lower
-   `last_seen`. Evidence: tests for each definition (incl. same-origin and same-site navigation not counted, Safari
+   `last_seen`. Evidence: tests for each definition (incl. a same-origin navigation counted -- the reported gap -- Safari
    UA not a preview, open counted for an unrelated query), UTC day boundary, concurrent and reversed-completion writes, gap on failure, gap failure
    swallowed, schema columns exactly the allowed set, and the D1 adapter's SQL.
 9. **Eventually-consistent KV fake** (M3 F): per-key visibility delays (keys become visible in any order), stale
@@ -108,28 +107,31 @@ version, never the bad one (r1 finding 2).
     Chromium and WebKit, with a real link cookie set through the link flow, tries: script, style, image, font, audio, video,
     iframe, object, `fetch`, XHR, `EventSource`, WebSocket, `sendBeacon`, image beacon, a form post, a dedicated
     worker, a service worker, `<link rel=dns-prefetch|preconnect|prefetch>` (static and inserted), `RTCPeerConnection`
-    with a STUN server, `window.open`, reading the link cookie, a same-origin navigation to the entry (must not
-    count), and finally top navigation to a stand-in studio address. Logging receivers: the outside HTTP+WebSocket
+    with a STUN server, `window.open`, reading the link cookie, a same-origin navigation to the entry (counted today:
+    the reported gap), and finally top navigation to a stand-in studio address. Logging receivers: the outside HTTP+WebSocket
     server with a TCP connection log, the stand-in server, a UDP STUN logger, and **a logging DNS resolver** (r1
     finding 5): a small `getaddrinfo` shim loaded into both browsers (`LD_PRELOAD`; Chromium's built-in DNS client
     is switched off so lookups go through it) that records every name looked up, answers `*.leak.test` with
-    127.0.0.1 and refuses every other outside name, so the whole run stays on the machine. Every outside address in
+    127.0.0.1 and refuses every other name it sees. Every outside address in
     the release is a unique `*.leak.test` name per channel, so a logged lookup names its channel. Liveness (r1 note
     9): each receiver is exercised directly before the run; the release reports "probe ran" back to its own origin
     (the gate harness logs it); the gate log shows the cookie was sent and authorized; `document.cookie` is checked
     to lack it. **Positive controls per browser** (r2 finding 5): in each engine, before the hostile page, the
     browser itself (a) navigates to a fresh `ctl-nav-*.leak.test` name served by the outside server, and (b) loads a
     control page from the outside server, with no CSP, carrying `dns-prefetch`, `preconnect` and a STUN
-    `RTCPeerConnection` for fresh control names; each control must reach its receiver. A channel whose control does
-    not fire in an engine is reported "unproven in <engine>" for the hostile run -- silence there is not evidence of
-    blocking. Paths the shim cannot see (a resolver inside the browser that bypasses `getaddrinfo`, e.g. Chromium's
+    `RTCPeerConnection` for fresh control names. **Required**: in each engine the navigation control's fresh name
+    must appear in the shim's log and its request at the outside server, or the fixture fails for that engine (a
+    shim that loads but sees no browser lookup proves nothing). The other controls are per channel: a channel whose
+    control does not fire in an engine is reported "unproven in <engine>" for the hostile run -- silence there is
+    not evidence of blocking. Paths the shim cannot see (a resolver inside the browser that bypasses `getaddrinfo`, e.g. Chromium's
     built-in client or DNS over HTTPS when on) are named in the report as unobserved. The fixture's own addresses are
-    all `*.leak.test` names resolved to loopback, plus loopback ports; the shim refuses other names, which confines
-    name lookups only -- it says nothing about direct-IP traffic, which the fixture does not use. Assertions, in each
+    all `*.leak.test` names resolved to loopback, plus loopback ports: that is the fixture's configured scope. The
+    shim refuses other names it sees, which limits only lookups through `getaddrinfo`; it proves nothing about
+    direct-IP traffic or resolver paths that bypass it. Assertions, in each
     engine: no HTTP request, WebSocket or form body reaches the outside server; the
     stand-in receives only the final top-level navigation (and the popup, if the engine opens one) -- nothing else;
-    the cookie is unreadable; the service worker registration fails; the stats fake shows no open from the
-    same-origin navigation. Reported per engine and not failed, because they are the plan's named residuals
+    the cookie is unreadable; the service worker registration fails. The stats fake's open count from the
+    same-origin navigation is reported (the gap), not asserted zero. Reported per engine and not failed, because they are the plan's named residuals
     (navigation; WebRTC/STUN and speculative DNS/connections in browsers that ignore the blocking headers): STUN
     packets, DNS lookups of `*.leak.test` names, TCP connects without a request, the navigation and popup. The report
     is written to `test/hostile/REPORT.md`. The fixture runs in `npm test` and **fails** if Playwright, either engine
@@ -183,13 +185,11 @@ tension a. C2 (repo/pipeline) and C6 (publisher, writes the KV contract above) d
 
 ## Ben moments
 
-One provisional pick, not blocking (instruction.park-and-continue step 2): the open definition's `Sec-Fetch-Site`
-condition (item 8). It is inside this card's scope, undone by deleting one condition, and not Ben-gated; the card
-builds with it and its done evidence names it. Ben's moment: confirm or refuse it when he looks at the picks digest
-(kind: product/measure definition -- the plan's section 1 definition is his approved text). The builder cannot write
-the Brain in this run, so the coordinator files the digest entry (pending until then). Otherwise Ben-free: local
-code, fixtures and local browsers only. The release residual itself is Ben's call N1 (filed, 16c8e2f5); this card
-only measures it.
+One routine item, not blocking this card: the plan conflict between the section 1 open definition and M6(iii) (item
+8), with the recommendation and what it excludes. Kind: measure definition in his approved plan (rules.10.3: changes
+only by his decision). The builder cannot write the Brain in this run, so the coordinator files it (pending until
+then); the card builds the approved definition meanwhile. Otherwise Ben-free: local code, fixtures and local browsers
+only. The release residual itself is Ben's call N1 (filed, 16c8e2f5); this card only measures it.
 
 ## Deviations from the plan
 
@@ -204,8 +204,7 @@ only measures it.
    Not counted. Evidence: test.
 5. HTTP Range requests are not supported (whole files only); the app contract (2.10) loads media via `fetch`/Web
    Audio or plain `<audio src>` that tolerates 200. Open item for C7's Beat-em adoption check.
-6. Opens also require `Sec-Fetch-Site` of `none` or `cross-site` (item 8); the plan's definition says only "the
-   browser marks as a page load". Reason: without it a release could inflate opens, breaking M6(iii).
+6. None for the open definition: the approved text is built as written; the M6(iii) conflict is reported (item 8).
 7. The DNS receiver is a resolver shim inside the browser process rather than a separate DNS server: unprivileged
    network namespaces are blocked on this machine (`unshare -rn` refused). Chromium runs with its built-in DNS
    client off so lookups reach the shim. That is a measurement condition, not the shipped browser's: whether real
