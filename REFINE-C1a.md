@@ -21,21 +21,40 @@ The gate's authorization layer, as a pure module with a fake registry, decides e
    Evidence: header test.
 3. Every later request under `/a/<app>/` is authorized by the `s_<app>` cookie, and the link row's app must equal the
    path's app. Evidence: app A's token presented as `s_b` on `/a/b/` is refused.
-4. Registry reads are authoritative; a positive result is cached in memory for at most 30 s **from the read**, never
-   extended by use. Evidence: with a fake clock, a request at t=29 s uses the cache, at t=30 s re-reads, and requests
-   every 10 s for 60 s produce a read at least every 30 s (cache not sliding).
+4. Registry reads are authoritative; a positive result is cached in memory for at most 30 s **from the moment the
+   read started** (not when it returned), never extended by use. Evidence: with a fake clock, a request at t=29 s
+   uses the cache, at t=30 s re-reads, and requests every 10 s for 60 s produce a read at least every 30 s (cache not
+   sliding).
+4a. Delayed and overlapping reads (r1 finding 2). A read that returns 30 s or more after it started authorizes
+   nothing (503) and caches nothing. Each cache entry carries its read-start time; a result is stored only if it
+   started later than the entry already held. A refusal stores a tombstone with its read-start time (and drops any
+   positive entry), so an older positive read that returns late cannot overwrite a newer refusal; tombstones expire
+   on the same 30 s bound. Evidence: tests with a controllable fake registry -- (a) a read that started before a
+   revoke/pause/close and returns after a newer refusing read does not re-open the cache; (b) a read whose return
+   is 30 s after its start is refused and not cached; (c) the same for pause and `closed`.
 5. Absolute expiry is compared with the clock on every request, cached or not; allowed only while now < expiry.
    Evidence: boundary test at expiry-1 ms (allowed) and expiry (refused), with the entry still cached.
 6. Revoked, unknown, expired, app mismatch, app not registered, app paused, all paused (`paused_all`), registry
    `closed`, or registry `generation` different from the deployed `REGISTRY_GENERATION` -> refused. Evidence: one
    test each; replay of a revoked token (link and cookie) refused once the cache window has passed, and immediately
    when the cache is cold.
+6a. Renewal (plan 2.2.4; r1 finding 1). Changing only the registry expiry changes access: renewed before expiry, the
+   cookie keeps working; renewed after expiry, the old cookie works again and the original link reopens; the new
+   expiry is observed no later than 30 s after the read that cached the old one. Extending a revoked row's expiry
+   never restores access. Evidence: fake-registry tests for each.
 7. Fail closed: a thrown or malformed registry read, or a missing/invalid `REGISTRY_GENERATION`, answers 503 no-store
    even when a cached entry exists for that token (the cached entry is dropped when a read fails). Evidence: tests.
    (A fresh cache entry is used without a read, as the plan's 30 s bound allows.)
+   **Registry row contract** (r1 note 3), shared with C4's writes. A read returns `null` (no state row: unavailable,
+   503) or `{state:{generation, closed, paused_all}, app:{paused}|null, link:{id, app, expires_at, revoked}|null}`.
+   `generation` and `expires_at` (unix ms) must be safe non-negative integers; `closed`, `paused_all`, `paused`,
+   `revoked` must be exactly 0 or 1 (D1 integers) or booleans; `id` a non-empty string or integer; `app` a string.
+   `link: null` or `app: null` is a legitimate "not found" (403); any other shape or type is malformed (503). Evidence:
+   fixtures for missing state, invalid expiry, invalid generation, string or missing flags, each -> 503.
 8. Error pages are plain text, `no-store`, `noindex`, `no-referrer`, the same text for every refusal reason (403) or
-   for unavailability (503), and name no credential, vault, store or recovery route. Evidence: test asserting the
-   body against a deny-word list (password, vault, 1password, key, secret, token, cookie, registry, d1, cloudflare).
+   for unavailability (503), and name no credential, vault, store or recovery route. Evidence (r1 note 4): tests
+   assert the exact approved 403 and 503 bodies and headers across every refusal case, including a registry exception
+   whose message contains sensitive-looking text (it must not appear); plus a deny-word scan of both bodies.
 9. The D1 adapter reads one row-set per check (state + link + app), with `read replication` assumed off at config
    (C2 sets it); the schema stores only the token hash. Evidence: adapter test with a D1-shaped fake checking the SQL
    binds the hash and maps rows; schema has no token column.
@@ -88,4 +107,4 @@ Ben-free: yes -- local code and fixture tests only; no account, credential, expo
 3. Per-app pause and pause-all are both in C1a (the plan names "pause" and the dashboard's "pause all"); stored as
    `apps.paused` and `state.paused_all`. An app with no `apps` row is refused.
 4. A request carrying more than one `s_<app>` cookie is refused (ambiguous credential), rather than picking one.
-5. Read replication off is a C2 configuration fact; C1a's adapter cannot enforce it and says so.
+5. Read replication off is a C2 configuration fact; C1a's adapter cannot enforce it and says so. Authoritative-read behaviour is pending live proof (C3b/C7) and is not claimed from the D1-shaped fake.
