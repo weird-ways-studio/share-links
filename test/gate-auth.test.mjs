@@ -284,3 +284,77 @@ test('refusal texts name no credential, store or recovery route', () => {
   assert.doesNotMatch(DENY_TEXT, words);
   assert.doesNotMatch(UNAVAILABLE_TEXT, words);
 });
+
+test('the cache bound counts from read start, not completion (r1 refinement gap)', async () => {
+  const token = await reg.addLink('beat-em', T0 + DAY);
+  reg.hold = true;
+  const first = visit('beat-em', token); // read starts at 0 s
+  await reg.untilPending(1);
+  clock = T0 + 20_000; // returns positive at 20 s
+  reg.release();
+  assert.equal((await first).status, 200);
+  reg.hold = false;
+  (await reg.row(token)).revoked = 1;
+  clock = T0 + CACHE_MS - 1;
+  const before = reg.reads.length;
+  assert.equal((await visit('beat-em', token)).status, 200, 'cached until 30 s from the read start');
+  assert.equal(reg.reads.length, before);
+  clock = T0 + CACHE_MS;
+  await assertRefused(await visit('beat-em', token), 403);
+  assert.equal(reg.reads.length, before + 1, 'refused by a fresh registry read');
+});
+
+test('overlapping reads at the same clock instant: the later-started refusal wins', async () => {
+  const token = await reg.addLink('beat-em', T0 + DAY);
+  reg.hold = true;
+  const older = visit('beat-em', token);
+  await reg.untilPending(1);
+  (await reg.row(token)).revoked = 1;
+  const newer = visit('beat-em', token);
+  await reg.untilPending(2);
+  reg.pending[1]();
+  await assertRefused(await newer, 403);
+  reg.pending[0]();
+  reg.pending.length = 0;
+  await assertRefused(await older, 403);
+  reg.hold = false;
+  await assertRefused(await visit('beat-em', token), 403);
+});
+
+test('a sequential refusal then renewal at the same clock instant is not blocked', async () => {
+  const token = await reg.addLink('beat-em', T0 - 1);
+  await assertRefused(await visit('beat-em', token), 403);
+  (await reg.row(token)).expires_at = T0 + DAY;
+  assert.equal((await visit('beat-em', token)).status, 200);
+});
+
+test('clearing a full cache cannot let an older positive read undo a newer refusal (r1 fix-now 1)', async () => {
+  gate = createGate({ registry: reg, generation: '7', now, maxCache: 4 });
+  const token = await reg.addLink('beat-em', T0 + DAY);
+  reg.hold = true;
+  const older = visit('beat-em', token); // snapshot: allowed
+  await reg.untilPending(1);
+  (await reg.row(token)).revoked = 1;
+  const newer = visit('beat-em', token);
+  await reg.untilPending(2);
+  reg.pending[1]();
+  await assertRefused(await newer, 403);
+  reg.hold = false;
+  for (let i = 0; i < 6; i++) await assertRefused(await visit('beat-em', `${'B'.repeat(21)}${i}`), 403); // forces clear
+  clock = T0 + 1000;
+  reg.pending[0]();
+  reg.pending.length = 0;
+  await assertRefused(await older, 503);
+  const before = reg.reads.length;
+  await assertRefused(await visit('beat-em', token), 403);
+  assert.equal(reg.reads.length, before + 1, 'nothing positive was cached');
+});
+
+test('an expired link gets the link refusal (403) whether or not the app is paused', async () => {
+  const token = await reg.addLink('beat-em', T0 - 1);
+  await assertRefused(await visit('beat-em', token), 403);
+  reg.apps.get('beat-em').paused = 1;
+  await assertRefused(await visit('beat-em', token), 403);
+  reg.state.paused_all = 1;
+  await assertRefused(await open('beat-em', token), 403);
+});

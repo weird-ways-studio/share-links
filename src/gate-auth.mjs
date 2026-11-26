@@ -7,7 +7,6 @@ import { isToken, hashToken } from './token.mjs';
 export const CACHE_MS = 30_000;
 const COOKIE_MAX_AGE = 34_560_000; // 400 days, the browser cap; expiry lives in the registry (plan 2.2.3)
 const APP = /^[a-z0-9-]{1,40}$/;
-const MAX_CACHE = 1000;
 
 // Fixed public texts: the same for every reason, and they never say where any credential is kept.
 export const DENY_TEXT = 'This link has expired or is not valid. Ask the person who shared it for a new one.';
@@ -37,8 +36,8 @@ function decide(r, app, generation, t) {
   if (!wellFormed(r)) return 'unavailable';
   if (r.state.generation !== generation || on(r.state.closed)) return 'unavailable';
   if (!r.link || on(r.link.revoked) || r.link.app !== app || !r.app) return 'deny';
-  if (on(r.state.paused_all) || on(r.app.paused)) return 'unavailable';
-  return t < r.link.expires_at ? 'ok' : 'deny';
+  if (t >= r.link.expires_at) return 'deny'; // before pauses: an expired link learns nothing about pause state
+  return on(r.state.paused_all) || on(r.app.paused) ? 'unavailable' : 'ok';
 }
 
 function cookieValues(header, name) {
@@ -50,22 +49,24 @@ function cookieValues(header, name) {
   return out;
 }
 
-export function createGate({ registry, generation, now = () => Date.now() }) {
+export function createGate({ registry, generation, now = () => Date.now(), maxCache = 1000 }) {
   const gen = typeof generation === 'string' && /^\d{1,15}$/.test(generation) ? Number(generation) : generation;
   const genOk = isNat(gen);
   // `${hash}|${app}` -> { seq, start, ok: true, row } | { seq, start, ok: false, v } (a refusal tombstone).
   // seq orders reads by when they started in this isolate; start (clock) bounds freshness.
   const cache = new Map();
   let seq = 0;
+  let floor = 0; // reads with seq <= floor started before the cache was last cleared: they authorize nothing
 
   function remember(key, entry) {
     const cur = cache.get(key);
     if (cur && entry.seq < cur.seq) return cur; // an older read never overwrites a newer one
 
-    if (cache.size >= MAX_CACHE && !cache.has(key)) {
+    if (cache.size >= maxCache && !cache.has(key)) {
       const t = now();
+      // An entry outside the 30 s window can go: any read older than it is past its own bound too.
       for (const [k, e] of cache) if (!(t >= e.start && t - e.start < CACHE_MS)) cache.delete(k);
-      if (cache.size >= MAX_CACHE) cache.clear();
+      if (cache.size >= maxCache) { cache.clear(); floor = seq; } // tombstones lost: void reads in flight
     }
     cache.set(key, entry);
     return entry;
@@ -84,6 +85,7 @@ export function createGate({ registry, generation, now = () => Date.now() }) {
     let row;
     try { row = await registry.read(hash, app); } catch { row = undefined; }
     const t1 = now();
+    if (mine <= floor) return { v: 'unavailable' }; // the cache was cleared while this read ran
     let v = t1 >= t0 && t1 - t0 < CACHE_MS ? decide(row, app, gen, t1) : 'unavailable';
     const entry = v === 'ok' ? { seq: mine, start: t0, ok: true, row } : { seq: mine, start: t0, ok: false, v };
     const kept = remember(key, entry);
