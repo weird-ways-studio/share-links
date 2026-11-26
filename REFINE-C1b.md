@@ -220,3 +220,24 @@ Codex rounds: r1 6 fix-now; r2 4; r3 2; r4 1 (REVIEW-codex-C1b-r1..r4.md). Four 
 (instruction.review-rounds-until-aligned). Open: r4 finding 1 -- the open definition vs M6(iii) is Ben's decision
 (rules.10.3); handled by holding open counting (item 8, `OPEN_RULE` unset) and the Ben item above. Everything else
 r4 confirmed resolved. Build proceeds on the unaffected parts only.
+
+## Build notes (2026-11-26, branch c1b)
+
+- **Size**: ~165 lines of gate code without comments or blanks (serve 73, outer entry 43, stats 36, wiring and C1a
+  hook ~13); 215 with comments. Under the 200-line gate.
+- **Digest CPU, local only** (`npm run bench`, Node 22 Web Crypto on the c-box's Ryzen 5 2500U; NOT Workers
+  evidence): 1.4 MB 2.2 ms; 64 KB 0.2 ms; 25 MiB 34 ms CPU (63 ms wall). Workers Free allows about 10 ms of CPU per
+  request (FROM MEMORY; C3b measures): Beat-em's largest file looks likely to fit; the app contract's 25 MiB file cap
+  (2.10) very likely does not, so C3b should also measure a large file and the cap may need lowering (note for C3b
+  and C6; not changed here).
+- **Hostile fixture result** (`test/hostile/REPORT.md`, Chromium 145 and WebKit 26 as shipped with Playwright 1.58):
+  nothing reached the outside server in either engine (fetch, XHR, EventSource, WebSocket, beacon, image beacon,
+  ping, form post, workers, fonts, media, frames, object, embed, prefetch, stylesheet, script, icon, manifest,
+  base href); the cookie was unreadable; service-worker registration failed with no fetch reaching the gate. Got
+  through, all named residuals: WebRTC STUN packets in both (neither engine honours CSP `webrtc 'block'`); in WebKit
+  DNS lookups for `dns-prefetch` and `preconnect` names and TLS connections without a request (SNI carries the name)
+  -- WebKit ignores `X-DNS-Prefetch-Control: off`; navigation and popup to the stand-in in both. Unproven: Chromium
+  `dns-prefetch` and `preconnect` (its positive controls did not fire headless). The release-made navigation to the
+  entry is `same-origin` in both engines: counted under rule `plan`, not under `fetch-site`.
+- **Deviations found while building**: Permissions-Policy also denies `clipboard-read`; the fixture adds `<a ping>`,
+  `<embed>`, `<base href>`, icon and manifest links to the plan's list. No other departure from the outcome above.
