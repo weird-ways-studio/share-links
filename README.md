@@ -15,7 +15,18 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
   non-sliding cache, absolute expiry, generation lock, pause, fail closed).
 - `src/token.mjs` -- 128-bit link tokens and their SHA-256 (the registry stores only the hash).
 - `src/d1-registry.mjs`, `schema/registry.sql` -- the registry contract over Cloudflare D1.
-- `test/` -- fixture tests with a fake registry: `npm test` (Node's built-in runner, no dependencies).
+- `src/serve.mjs` -- card C1b: release serving (pointer, immutable versioned paths, mandatory serving-time manifest
+  and digest check, incomplete-release page, `/a/<app>/version`). Releases KV contract in REFINE-C1b.md.
+- `src/gate.mjs` -- card C1b: the outer request boundary (GET/HEAD only, service workers refused, CSP and the full
+  security header set on every response) composing C1a and C1b. `src/index.mjs` is the Worker entry.
+- `src/stats.mjs`, `schema/stats.sql` -- card C1b: gate-only stats (opens, previews, UTC days, last seen, gap days).
+  **Open counting is held for Ben**: `OPEN_RULE` unset counts no opens (REFINE-C1b.md item 8).
+- `test/` -- fixture tests with fakes (registry, eventually-consistent KV, stats; real SQLite for the D1 SQL) and
+  the hostile-release fixture in Playwright Chromium and WebKit (`test/hostile/`, report in
+  `test/hostile/REPORT.md`): `npm test` (Node's built-in runner, no dependencies). The browser fixture needs
+  Playwright (found via `PLAYWRIGHT_CORE`, an installed `playwright-core`, or the Python Playwright driver), `gcc`
+  and `openssl`; it fails without them. `SKIP_BROWSER=1` skips it for development only and leaves it unproven.
+- `scripts/bench-digest.mjs` (`npm run bench`) -- local CPU cost of the digest check (not Workers evidence).
 
 ## Rules for this repo
 

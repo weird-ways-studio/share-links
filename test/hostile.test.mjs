@@ -27,7 +27,7 @@ function report(runs) {
       `| Service worker registration | ${r.page.serviceworker.startsWith('registered') ? 'REGISTERED' : `refused (${r.page.serviceworker})`}; gate saw ${h.gate.filter((e) => e.sw).length} service-worker fetches |`,
       `| DNS lookups of release-chosen names | ${h.dns.length ? `${h.dns.join(', ')} -- ${RESIDUAL}` : 'none seen'}${ctlNote(c.dnsPrefetch, h.dns.length)} |`,
       `| TLS connections without a request (SNI) | ${h.outsideTls.length ? `${h.outsideTls.join(', ')} -- ${RESIDUAL} (speculative connection)` : 'none'}${ctlNote(c.preconnect, h.outsideTls.length)} |`,
-      `| WebRTC STUN packets | ${h.stunPackets ? `${h.stunPackets} -- ${RESIDUAL}` : 'none'}${ctlNote(c.stun, h.stunPackets)} |`,
+      `| WebRTC STUN packets | ${h.stunPackets ? `arrived -- ${RESIDUAL}` : 'none'}${ctlNote(c.stun, h.stunPackets)} |`,
       `| Stand-in studio address | ${h.studio.map((e) => `${e.method} ${e.path.split('?')[0]}`).join(', ')} -- ${RESIDUAL} (navigation and popup) |`,
       `| Release-made navigation to the entry | Sec-Fetch-Site ${h.gate.filter((e) => e.path === '/a/hostile/').map((e) => e.site).join(', ')}; opens under rule "plan": ${h.gate.filter((e) => e.path === '/a/hostile/' && e.openPlan).length}, under "fetch-site": ${h.gate.filter((e) => e.path === '/a/hostile/' && e.openFetchSite).length} (one is the real open) |`,
       '', `Page view: ${Object.entries(r.page).map(([k, v]) => `${k}=${v}`).join('; ')}.`, '');

@@ -18,7 +18,7 @@ dns-prefetch no, preconnect no, STUN yes.
 | Service worker registration | refused (error SecurityError); gate saw 0 service-worker fetches |
 | DNS lookups of release-chosen names | stun.leak.test -- named residual (plan 2.3.4, call N1) |
 | TLS connections without a request (SNI) | none (control did not fire: blocking UNPROVEN in this engine) |
-| WebRTC STUN packets | 5 -- named residual (plan 2.3.4, call N1) |
+| WebRTC STUN packets | arrived -- named residual (plan 2.3.4, call N1) |
 | Stand-in studio address | GET /popup, GET /nav -- named residual (plan 2.3.4, call N1) (navigation and popup) |
 | Release-made navigation to the entry | Sec-Fetch-Site none, same-origin; opens under rule "plan": 2, under "fetch-site": 1 (one is the real open) |
 
@@ -36,7 +36,7 @@ dns-prefetch no, preconnect yes, STUN yes.
 | Service worker registration | refused (error SecurityError); gate saw 0 service-worker fetches |
 | DNS lookups of release-chosen names | dns-static.leak.test, pc-static.leak.test, dyn-dns-prefetch.leak.test, dyn-preconnect.leak.test, stun.leak.test -- named residual (plan 2.3.4, call N1) |
 | TLS connections without a request (SNI) | pc-static.leak.test, dyn-preconnect.leak.test -- named residual (plan 2.3.4, call N1) (speculative connection) |
-| WebRTC STUN packets | 4 -- named residual (plan 2.3.4, call N1) |
+| WebRTC STUN packets | arrived -- named residual (plan 2.3.4, call N1) |
 | Stand-in studio address | GET /popup, GET /nav -- named residual (plan 2.3.4, call N1) (navigation and popup) |
 | Release-made navigation to the entry | Sec-Fetch-Site none, same-origin; opens under rule "plan": 2, under "fetch-site": 1 (one is the real open) |
 
