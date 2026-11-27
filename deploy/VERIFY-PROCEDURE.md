@@ -30,6 +30,11 @@ record in the Brain. A change to this file needs both.
 
 ## Commands (bash; a new empty directory; nothing inherited)
 
+Save the block below as a file and run it with `bash <file>` -- never pasted inside `&&`, `||`, `if` or a
+subshell, where bash ignores `set -e`. The repository must be public (Ben's Visit 1, DESIGN-deploy-boundary.md
+section 5): while it is private, A2 is refused ("could not read Username", observed 2026-11-27) and PASS is
+withheld.
+
 ```bash
 set -euo pipefail
 work=$(mktemp -d) && cd "$work"
