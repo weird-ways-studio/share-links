@@ -104,7 +104,7 @@ which asked for an exact parse instead of line matching. Each file is one bounda
 - **Bootstrap `main`** = `8c10054724470436eeca016519157e8c09646ff1` ("C2: CODEOWNERS -- benculbert owns every path").
   `git ls-tree -r --name-only main`: C1a/C1b source, schema, tests, docs and `.github/CODEOWNERS` only; **no
   `.github/workflows/`**. `.github/CODEOWNERS` bytes: `* @benculbert\n`. `npm test` on that commit (temporary
-  worktree): 62 tests, 62 pass. Its first parent is `4dfc...` lineage of the rewritten C1b merge (map above). This is
+  worktree): 62 tests, 62 pass. Its parent is `8dc7ebeb4e467217ac0846169cb79f4d95c04508` (the rewritten fetch-site commit 85d77a5..., map above). This is
   the SHA the published `main` must equal; the independent /verify names it again before the push.
 - **C2 head**: the tip of `c2` at the merge ask (named in the merge-ask message; it changes with each review fix).
 - **Rewrite preservation check** (run once, output above "0 mismatches"): for each `old new` pair in the map,
