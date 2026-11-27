@@ -342,3 +342,20 @@ this submission. Applied in v3:
 4. r3 later: one tap order everywhere (4.10, settings sheet).
 
 Option B (workflow permission for the agents' token) was not chosen; the token stays without it.
+
+## 10. After r4 (the last round on this submission)
+
+Codex r4 (REVIEW-codex-recoA-r4.md): r1 #6, r1 #8 and the step-order item resolved at the design level; **one
+fix-now open, r1 #5**: the verifier runs `scripts/verify-merge.mjs` from the repository, a path the builder can
+edit, so a compromised builder could make it print PASS and hand Codex safe bytes while GitHub runs others. Two
+later items: run discovery can be empty or fail without changing PASS; a reviewed merge-tree difference has no
+completion route (it fails closed today). The four-round limit is reached, so this goes to Ben; the key stays absent.
+
+Builder's proposal for r1 #5 (UNREVIEWED): the verifier does not run any repository script. It runs the fetch and
+comparison as plain git commands written in its own instructions (CLAUDE.md would carry them, but the verifier
+types them from the design, not from a file the builder changed in the same pull request): `git init --bare`;
+`git -c credential.helper= -c credential.https://github.com.helper= fetch --no-tags --depth 2 <url> <merge>
+<head>`; `git rev-parse <merge>^@`, `<merge>^{tree}`, `<head>^{tree}`, `<merge>:.github/workflows/deploy.yml`,
+`<merge>:deploy/workflow/deploy.yml`; `git cat-file blob <id> > deploy.yml`; `sha256sum deploy.yml`. Those commands
+and their raw output are the record; the fetched file goes to the verifier's own Codex review.
+`scripts/verify-merge.mjs` stays a convenience for honest runs and its tests, not the trusted path.
