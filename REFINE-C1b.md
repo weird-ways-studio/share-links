@@ -249,6 +249,8 @@ r4 confirmed resolved. Build proceeds on the unaffected parts only.
   a release could have recorded previews. Fix: a request marked `same-origin` or `same-site` is never a preview
   (preview fetchers send no fetch metadata); the fixture now shows 0 previews from the spoof in both engines.
   This narrows "preview" to what the plan means by a preview fetch; recorded here as a builder how-choice, not a
-  Ben item, because it changes no approved text and no genuine preview fetcher sends `Sec-Fetch-Site`.
+  Ben item, because it changes no approved text. Assumption, unproven here: genuine preview fetchers send no
+  `Sec-Fetch-Site` or `cross-site` (they are servers, not the page); C7/C8 check it with real iMessage/WhatsApp
+  previews before relying on preview counts.
 - **Deviations found while building**: Permissions-Policy also denies `clipboard-read`; the fixture adds `<a ping>`,
   `<embed>`, `<base href>`, icon and manifest links to the plan's list. No other departure from the outcome above.

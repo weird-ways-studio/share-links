@@ -4,8 +4,9 @@
 // time, taken by the outer boundary before authorization (build r1 finding 3).
 export const PREVIEW_UA = /facebookexternalhit|Facebot|Twitterbot|WhatsApp|Slackbot|Slack-ImgProxy|TelegramBot|Discordbot/i;
 export const utcDay = (t) => new Date(t).toISOString().slice(0, 10);
-// A preview fetcher sends no fetch metadata; a same-origin or same-site request is the release's own and is never a
-// preview, even with a preview-looking User-Agent (build r1 finding 7).
+// A same-origin or same-site request is the release's own and is never a preview, even with a preview-looking
+// User-Agent (WebKit lets a page's fetch() set one; build r1 finding 7). Preview fetchers are expected to send no
+// fetch metadata or `cross-site`; that is unproven here and is checked with real fetchers at C7/C8.
 const isPreview = (req) => PREVIEW_UA.test(req.headers.get('user-agent') || '') &&
   !['same-origin', 'same-site'].includes(req.headers.get('sec-fetch-site'));
 
