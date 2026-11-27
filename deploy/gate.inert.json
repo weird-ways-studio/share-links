@@ -1,0 +1,10 @@
+{
+  "name": "${GATE_WORKER_NAME}",
+  "main": "../../src/inert.mjs",
+  "account_id": "${CF_ACCOUNT_ID}",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "logpush": false
+}
