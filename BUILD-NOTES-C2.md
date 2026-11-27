@@ -237,3 +237,43 @@ mismatches 0
 ```
 
 `git diff be7bde5 b8a238f` is exactly the one-line redaction in REVIEW-codex-C2-build-r1.md line 13.
+
+## Second edit, raw content diffs (after build r4; unreviewed)
+
+`git diff 7cce39e1af 61a7c948ce`:
+
+```diff
+diff --git a/REVIEW-codex-C2-build-r1.md b/REVIEW-codex-C2-build-r1.md
+index de9941a..ac1282b 100644
+--- a/REVIEW-codex-C2-build-r1.md
++++ b/REVIEW-codex-C2-build-r1.md
+@@ -10,7 +10,7 @@ The evidence does **not yet show C2’s full Outcome is met**. The committed wor
+    **Reason:** Outcome 2 requires semantic assertions and key allowlists at every level. Enforce the reviewed scripts and permitted step fields/values, with refusal fixtures for these mutations.
+ 
+ 2. **Fix-now — CIDR exemption bypasses the tailnet-address rule.**  
+-   The negative lookahead `(?!\/)` excludes every address followed by `/`, including a host written as `<the original example address>/32`.
++   The negative lookahead `(?!\/)` excludes every address followed by `/`, including a host written as `100.<x>.<y>.<z>/32` (example address redacted by the builder: the history scan refuses any address in the tailnet range).
+ 
+    **Reason:** Outcome 6 requires detection of addresses in the range. Needing the documented range literal does not justify exempting arbitrary host addresses with CIDR suffixes. Narrow the exception and add a refusal fixture for a host with `/32`.
+ 
+```
+
+`git diff be7bde59d4 b8a238ffed`:
+
+```diff
+diff --git a/REVIEW-codex-C2-build-r1.md b/REVIEW-codex-C2-build-r1.md
+index de9941a..ac1282b 100644
+--- a/REVIEW-codex-C2-build-r1.md
++++ b/REVIEW-codex-C2-build-r1.md
+@@ -10,7 +10,7 @@ The evidence does **not yet show C2’s full Outcome is met**. The committed wor
+    **Reason:** Outcome 2 requires semantic assertions and key allowlists at every level. Enforce the reviewed scripts and permitted step fields/values, with refusal fixtures for these mutations.
+ 
+ 2. **Fix-now — CIDR exemption bypasses the tailnet-address rule.**  
+-   The negative lookahead `(?!\/)` excludes every address followed by `/`, including a host written as `<the original example address>/32`.
++   The negative lookahead `(?!\/)` excludes every address followed by `/`, including a host written as `100.<x>.<y>.<z>/32` (example address redacted by the builder: the history scan refuses any address in the tailnet range).
+ 
+    **Reason:** Outcome 6 requires detection of addresses in the range. Needing the documented range literal does not justify exempting arbitrary host addresses with CIDR suffixes. Narrow the exception and add a refusal fixture for a host with `/32`.
+ 
+```
+
+The removed line held the example address in the tailnet range (shown here as `<the original example address>` so this file passes the scan); the added line is the redaction. Nothing else differs.
