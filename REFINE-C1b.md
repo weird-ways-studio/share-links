@@ -237,7 +237,18 @@ r4 confirmed resolved. Build proceeds on the unaffected parts only.
   through, all named residuals: WebRTC STUN packets in both (neither engine honours CSP `webrtc 'block'`); in WebKit
   DNS lookups for `dns-prefetch` and `preconnect` names and TLS connections without a request (SNI carries the name)
   -- WebKit ignores `X-DNS-Prefetch-Control: off`; navigation and popup to the stand-in in both. Unproven: Chromium
-  `dns-prefetch` and `preconnect` (its positive controls did not fire headless). The release-made navigation to the
+  `dns-prefetch` and `preconnect` (its positive controls did not fire headless); WebKit `dns-prefetch` blocking is
+  not claimed either way beyond what the hostile run itself showed (lookups happened). The release-made navigation to the
   entry is `same-origin` in both engines: counted under rule `plan`, not under `fetch-site`.
+- **Build r1 answers** (REVIEW-codex-C1b-build-r1.md): pointer fields must be strings; a read error on one manifest
+  is "unreadable" so the entry still tries `previous`; stats take the arrival instant from the outer boundary
+  (before authorization); the type table is a `Map`; the fixture runs the production composition once per candidate
+  open rule and asserts the real counter's writes (plan 2, fetch-site 1, in both engines); the outside server logs
+  every TCP accept; each positive control proves its own receiver (DNS lookup, TLS connection, STUN packet). New
+  probe (r1 refinement gap 7): **WebKit lets a page's `fetch()` send a spoofed `User-Agent`** (Chromium does not), so
+  a release could have recorded previews. Fix: a request marked `same-origin` or `same-site` is never a preview
+  (preview fetchers send no fetch metadata); the fixture now shows 0 previews from the spoof in both engines.
+  This narrows "preview" to what the plan means by a preview fetch; recorded here as a builder how-choice, not a
+  Ben item, because it changes no approved text and no genuine preview fetcher sends `Sec-Fetch-Site`.
 - **Deviations found while building**: Permissions-Policy also denies `clipboard-read`; the fixture adds `<a ping>`,
   `<embed>`, `<base href>`, icon and manifest links to the plan's list. No other departure from the outcome above.

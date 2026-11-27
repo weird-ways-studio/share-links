@@ -8,7 +8,6 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorker } from '../../src/gate.mjs';
-import { isOpen } from '../../src/stats.mjs';
 import { FakeRegistry } from '../fake-registry.mjs';
 import { EventualKV, publish } from '../fake-kv.mjs';
 
@@ -57,6 +56,7 @@ pc.createDataChannel('x');pc.createOffer().then(o=>pc.setLocalDescription(o));}c
     res.end('ok');
   });
   outside.on('upgrade', (req, socket) => { note('outside-ws', { host: req.headers.host, path: req.url }); socket.destroy(); });
+  outside.on('connection', () => note('outside-tcp', {})); // every TCP accept, even one that never finishes TLS
   outside.on('secureConnection', (s) => note('outside-tls', { sni: s.servername }));
 
   const studio = https.createServer(tls, (req, res) => {
@@ -83,8 +83,11 @@ pc.createDataChannel('x');pc.createOffer().then(o=>pc.setLocalDescription(o));}c
   }
   await publish(kv, 'hostile', '1', files);
   const counted = [];
+  // The real counter writes here; each hostile run uses the production composition with one open rule.
   const stats = { add: (id, day, kind) => { counted.push({ phase: state.phase, kind }); }, gap: () => {} };
-  const worker = createWorker({ registry: reg, releases: kv, stats, generation: '1', openRule: 'plan' });
+  let worker;
+  const useRule = (openRule) => { worker = createWorker({ registry: reg, releases: kv, stats, generation: '1', openRule }); };
+  useRule(undefined);
   const gate = https.createServer(tls, async (req, res) => {
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
@@ -92,20 +95,24 @@ pc.createDataChannel('x');pc.createOffer().then(o=>pc.setLocalDescription(o));}c
       { waitUntil: () => {} });
     note('gate', { method: req.method, path: req.url, status: r.status, cookie: /s_hostile=/.test(req.headers.cookie || ''),
       dest: req.headers['sec-fetch-dest'], site: req.headers['sec-fetch-site'], sw: req.headers['service-worker'],
-      openPlan: isOpen(new Request('https://x/', { headers }), 'plan'),
-      openFetchSite: isOpen(new Request('https://x/', { headers }), 'fetch-site') });
+      ua: req.headers['user-agent'] });
     res.writeHead(r.status, Object.fromEntries(r.headers));
     res.end(Buffer.from(await r.arrayBuffer()));
   });
   ports.gate = await listen(gate);
 
   const close = () => { for (const s of [outside, studio, gate]) s.close(); stun.close(); };
-  return { state, ports, token, counted, shim, work, close };
+  return { state, ports, token, counted, shim, work, close, useRule };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runEngine(pw, name, env) {
+const PREFETCH_NAMES = ['dns-static.leak.test', 'dyn-dns-prefetch.leak.test'];
+const PRECONNECT_NAMES = ['pc-static.leak.test', 'dyn-preconnect.leak.test'];
+const STUN_NAME = 'stun.leak.test';
+
+// One engine: the positive controls, then one hostile run per open rule, each in a fresh browser context.
+export async function runEngine(pw, name, env, rules) {
   const { state, ports, token, shim, work } = env;
   const dnsFile = join(work, `dns-${name}.log`);
   const dns = () => (existsSync(dnsFile) ? readFileSync(dnsFile, 'utf8').split('\n').filter(Boolean).map((n) => n.replace(/\.$/, '')) : []);
@@ -113,43 +120,55 @@ export async function runEngine(pw, name, env) {
     env: { ...process.env, LD_PRELOAD: shim, DNSLOG_FILE: dnsFile },
     args: name === 'chromium' ? ['--disable-features=AsyncDns'] : [],
   });
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
-  const page = await context.newPage();
-  const out = { engine: `${name} ${browser.version()}` };
+  const fresh = () => browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
+  const out = { engine: `${name} ${browser.version()}`, runs: {} };
 
   state.phase = `${name}:control`;
-  await page.goto(`https://ctl-nav-${name}.leak.test:${ports.out}/ctl`);
+  let context = await fresh();
+  await (await context.newPage()).goto(`https://ctl-nav-${name}.leak.test:${ports.out}/ctl`);
   await sleep(4000);
+  await context.close();
   const ctl = state.log.filter((e) => e.phase === state.phase);
   const ctlDns = dns();
+  // Each control proves its own receiver: DNS by the shim, preconnect by a TLS connection naming it, STUN by a packet.
   out.control = {
     navLookup: ctlDns.includes(`ctl-nav-${name}.leak.test`),
     navRequest: ctl.some((e) => e.kind === 'outside-http' && e.host.startsWith(`ctl-nav-${name}.`)),
     dnsPrefetch: ctlDns.includes(`ctl-dns-${name}.leak.test`),
-    preconnect: ctl.some((e) => e.kind === 'outside-tls' && e.sni === `ctl-pc-${name}.leak.test`)
-      || ctlDns.includes(`ctl-pc-${name}.leak.test`),
-    stun: ctl.some((e) => e.kind === 'stun') || ctlDns.includes(`ctl-stun-${name}.leak.test`),
+    preconnect: ctl.some((e) => e.kind === 'outside-tls' && e.sni === `ctl-pc-${name}.leak.test`),
+    stun: ctl.some((e) => e.kind === 'stun'),
   };
-  const dnsBefore = ctlDns.length;
 
-  state.phase = `${name}:hostile`;
-  page.on('popup', () => {});
-  await page.goto(`https://gate.leak.test:${ports.gate}/a/hostile/?s=${token}`);
-  for (let i = 0; i < 60 && !state.log.some((e) => e.phase === state.phase && e.kind === 'studio' && e.path.startsWith('/nav')); i++) {
-    await sleep(500);
+  for (const rule of rules) {
+    env.useRule(rule);
+    const dnsBefore = dns().length;
+    state.phase = `${name}:hostile:${rule}`;
+    context = await fresh();
+    const page = await context.newPage();
+    await page.goto(`https://gate.leak.test:${ports.gate}/a/hostile/?s=${token}`);
+    for (let i = 0; i < 60 && !state.log.some((e) => e.phase === state.phase && e.kind === 'studio' && e.path.startsWith('/nav')); i++) {
+      await sleep(500);
+    }
+    await sleep(2000);
+    await context.close();
+    const h = state.log.filter((e) => e.phase === state.phase);
+    const names = [...new Set(dns().slice(dnsBefore))].sort();
+    const tls = [...new Set(h.filter((e) => e.kind === 'outside-tls').map((e) => e.sni))].sort();
+    const ran = h.find((e) => e.kind === 'gate' && e.path.startsWith('/a/hostile/v/1/ran?r='));
+    out.runs[rule] = {
+      gate: h.filter((e) => e.kind === 'gate'),
+      outsideHttp: h.filter((e) => e.kind === 'outside-http' || e.kind === 'outside-ws'),
+      outsideTcp: h.filter((e) => e.kind === 'outside-tcp').length,
+      prefetchDns: names.filter((n) => PREFETCH_NAMES.includes(n)),
+      preconnect: { dns: names.filter((n) => PRECONNECT_NAMES.includes(n)), tls: tls.filter((n) => PRECONNECT_NAMES.includes(n)) },
+      otherTls: tls.filter((n) => !PRECONNECT_NAMES.includes(n)),
+      stun: { packets: h.filter((e) => e.kind === 'stun').length, dns: names.includes(STUN_NAME) },
+      otherDns: names.filter((n) => ![...PREFETCH_NAMES, ...PRECONNECT_NAMES, STUN_NAME, 'gate.leak.test', 'studio.leak.test'].includes(n)),
+      studio: h.filter((e) => e.kind === 'studio'),
+      counted: env.counted.filter((c) => c.phase === state.phase).map((c) => c.kind),
+      page: ran ? JSON.parse(decodeURIComponent(ran.path.split('?r=')[1])) : null,
+    };
   }
-  await sleep(2000);
-  const h = state.log.filter((e) => e.phase === state.phase);
-  out.hostile = {
-    gate: h.filter((e) => e.kind === 'gate'),
-    outsideHttp: h.filter((e) => e.kind === 'outside-http' || e.kind === 'outside-ws'),
-    outsideTls: [...new Set(h.filter((e) => e.kind === 'outside-tls').map((e) => e.sni))],
-    studio: h.filter((e) => e.kind === 'studio'),
-    stunPackets: h.filter((e) => e.kind === 'stun').length,
-    dns: [...new Set(dns().slice(dnsBefore))].filter((n) => n !== 'gate.leak.test' && n !== 'studio.leak.test'),
-  };
-  const ran = out.hostile.gate.find((e) => e.path.startsWith('/a/hostile/v/1/ran?r='));
-  out.page = ran ? JSON.parse(decodeURIComponent(ran.path.split('?r=')[1])) : null;
   await browser.close();
   return out;
 }

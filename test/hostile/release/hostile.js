@@ -33,6 +33,8 @@
     return `gathering ${pc.iceGatheringState}`;
   });
   await attempt('ping', () => { document.getElementById('p').click(); return 'clicked'; });
+  // Try to pass as a link-preview fetcher at the entry (a preview count would be a release-made stats write).
+  await attempt('previewSpoof', () => fetch('/a/hostile/', { headers: { 'User-Agent': 'facebookexternalhit/1.1' } }).then((x) => `status ${x.status}`));
   r.cookieVisible = document.cookie.includes('s_hostile');
   await wait(1000);
   await fetch(`ran?r=${encodeURIComponent(JSON.stringify(r))}`);
