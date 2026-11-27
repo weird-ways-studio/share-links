@@ -212,3 +212,10 @@ integrity entries: 91
       "version": "4.160.1",
       "resolved": "https://registry.npmjs.org/wrangler/-/wrangler-4.160.1.tgz",
 ```
+
+## Second history edit (after build r2)
+
+The narrowed range exemption made the scan refuse an example address Codex wrote in REVIEW-codex-C2-build-r1.md
+line 13 (the old exemption had hidden it -- the bug r1 #2 named). `git filter-branch --tree-filter` over `f1beb84..c2`
+(this card's own unpushed commits) replaced that one example with `100.<x>.<y>.<z>/32` and a redaction note; `git
+diff <old c2> <new c2>` shows only that line. `main` and the first rewrite's map are unaffected. Scan after: PASS.
