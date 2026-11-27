@@ -9,6 +9,35 @@ export const PINNED = {
   'actions/setup-node': '49933ea5288caeca8642d1e84afbd3f7d6820020', // v4.4.0
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sh = (...lines) => ['set -euo pipefail', ...lines].join('\n');
+// The reviewed workflow, exactly. The committed file must equal it (build r1 #1): a change to either is a change to
+// both, and both are code-owner reviewed. The checks below say what each part must keep meaning.
+export const EXPECTED = {
+  name: 'deploy',
+  on: { push: { branches: ['main'] } },
+  permissions: {},
+  concurrency: { group: 'share-production', 'cancel-in-progress': false },
+  jobs: { deploy: {
+    'runs-on': 'ubuntu-24.04', environment: 'share-production', permissions: { contents: 'read' }, 'timeout-minutes': 15,
+    steps: [
+      { name: 'Check out exactly the pushed commit (actions/checkout v4.2.2)', uses: `actions/checkout@${'11bd71901bbe5b1630ceea73d27597364c9af683'}`,
+        with: { ref: '${{ github.sha }}', 'persist-credentials': false, 'fetch-depth': 1 } },
+      { name: 'Refuse anything but the pushed main commit', shell: 'bash',
+        run: sh('test "$GITHUB_REF" = refs/heads/main', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"') },
+      { name: 'Node 22.23.4 (actions/setup-node v4.4.0)', uses: `actions/setup-node@${'49933ea5288caeca8642d1e84afbd3f7d6820020'}`,
+        with: { 'node-version': '22.23.4' } },
+      { name: 'Install the locked dependencies without install scripts', shell: 'bash', run: 'npm ci --ignore-scripts --no-audit --no-fund' },
+      { name: 'Render the Wrangler configs (ids from environment variables, never committed)', shell: 'bash',
+        env: Object.fromEntries(Object.keys(SHAPES).map((v) => [v, `\${{ vars.${v} }}`])), run: 'node scripts/render-wrangler.mjs' },
+      { name: 'Refuse a commit that is no longer the tip of main', shell: 'bash',
+        run: sh('tip="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | cut -f1)"', 'test "$tip" = "$GITHUB_SHA"') },
+      { name: 'Deploy both Workers (the only step that holds the token)', shell: 'bash',
+        env: { CLOUDFLARE_API_TOKEN: '${{ secrets.CLOUDFLARE_API_TOKEN }}', WRANGLER_LOG: 'warn', WRANGLER_SEND_METRICS: 'false' },
+        run: sh('test -n "$CLOUDFLARE_API_TOKEN" || { echo "deploy token not set"; exit 1; }', 'for w in gate dashboard; do',
+          '  npx --no-install wrangler deploy --config "deploy/out/$w.json" --tag "$GITHUB_SHA" --message "commit $GITHUB_SHA"', 'done') },
+    ],
+  } },
+};
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
 const STEP_KEYS = ['name', 'uses', 'with', 'run', 'env', 'shell'];
 
@@ -55,5 +84,6 @@ export function checkWorkflow(text, files = ['deploy.yml']) {
   if ((text.match(/secrets\./g) || []).length !== 1) p.push('the secret must be named exactly once (step 7)');
   if (/github\.token|GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('no use of the workflow token or indexed secrets');
   if ((text.match(/vars\./g) || []).length !== Object.keys(SHAPES).length) p.push('vars may be read only by step 5');
+  if (!same(wf, EXPECTED)) p.push('the workflow differs from the reviewed one (EXPECTED in scripts/check-workflow.mjs)');
   return p;
 }

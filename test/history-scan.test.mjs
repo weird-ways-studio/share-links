@@ -57,7 +57,7 @@ test('refused: an email address in a blob, a binary blob, a file name or a commi
   fails(repo({ files: { 'b.bin': utf16 } }), /email address at blob \w+ b\.bin/);
   const f = fails(repo({ files: { [`${OTHER.email}.txt`]: 'x\n' } }), /email address at tree \w+ entry \.\.\./);
   assert.ok(f.every((x) => !x.includes(OTHER.email)));
-  fails(repo({ message: `fix\n\nThanks ${OTHER.email}\n` }), /email address at commit \w+ message line 3/);
+  fails(repo({ message: `fix\n\nThanks ${OTHER.email}\n` }), /email address at commit \w+ line 7/);
 });
 
 test('refused: a secret, a denied literal in any case, a uuid, a workers.dev name, a tailnet address', () => {
@@ -67,12 +67,17 @@ test('refused: a secret, a denied literal in any case, a uuid, a workers.dev nam
   fails(repo({ files: { 'w.md': `at ${WORKERS}\n` } }), /workers-dev hostname at blob/);
   fails(repo({ files: { 'i.md': `host ${[100, 101, 1, 2].join('.')}\n` } }), /tailnet address at blob/);
   fails(repo({ files: { 'h.md': `${'ab'.repeat(16)}\n` } }), /32-hex id at blob/);
+  fails(repo({ files: { 'c.md': `host ${[100, 101, 1, 2].join('.')}/32 and range ${[100, 64, 0, 0].join('.')}/10\n` } }), /tailnet address at blob/);
+  assert.deepEqual(run(repo({ files: { 'r.md': `range ${[100, 64, 0, 0].join('.')}/10 only\n` } })).found, []);
 });
 
 test('refused: a signature header, a tag, a missing ref', () => {
   const raw = (tree) => `tree ${tree}\nauthor ${IDENTITY} 1700000000 +0000\ncommitter ${IDENTITY} 1700000000 +0000\n`
     + 'gpgsig -----BEGIN PGP SIGNATURE-----\n -----END PGP SIGNATURE-----\n\nsigned\n';
   fails(repo({ rawCommit: raw }), /signature or merge tag header/);
+  const extra = (tree) => `tree ${tree}\nauthor ${IDENTITY} 1700000000 +0000\ncommitter ${IDENTITY} 1700000000 +0000\n`
+    + `encoding ${DENIED}\n\nplain\n`;
+  fails(repo({ rawCommit: extra }), /denied identifier #1 at commit \w+ line 4/);
   const r = repo(); r.git(['tag', 'v1', 'refs/heads/main']);
   fails(r, /a tag exists/);
   assert.throws(() => run(repo(), {}, ['refs/heads/nope']), /does not exist/);
@@ -93,6 +98,10 @@ test('the command line exits 1 and never prints a planted value', () => {
   assert.equal(code, 1);
   assert.match(out, /FAIL \(\d+\)/);
   for (const v of [SECRET, OTHER.email, UUID, DENIED, 'someone']) assert.equal(out.toLowerCase().includes(v.toLowerCase()), false, v);
+  const named = repo(); named.git(['branch', DENIED, 'refs/heads/main']);
+  const nd = rules(named.dir);
+  try { execFileSync('node', [SCRIPT, '--repo', named.path, '--deny', nd.denyFile, '--patterns', nd.patternsFile, `refs/heads/${DENIED}`]); assert.fail('ref'); }
+  catch (e) { const o = e.stdout.toString(); assert.match(o, /denied identifier #1 at ref name/); assert.equal(o.includes(DENIED), false, o); }
   const clean = repo();
   const ok = execFileSync('node', [SCRIPT, '--repo', clean.path, ...['--deny', rules(clean.dir).denyFile, '--patterns', rules(clean.dir).patternsFile], 'refs/heads/main']).toString();
   assert.match(ok, /PASS/);

@@ -1,6 +1,6 @@
 // Card C2: scans exactly what a push of the given refs publishes (REFINE-C2.md item 6) and fails on any personal
 // identity, email address, secret, denied studio identifier or identifier shape. Covers every commit's headers and
-// message, every tree entry name, every blob (binary read as bytes, NULs dropped) and the ref names, in the full
+// message (scanned as text, plus the identity and signature checks), every tree entry name, every blob (binary read as bytes, NULs dropped) and the ref names, in the full
 // object closure of the refs. Refuses if any tag exists (tags are never pushed and would carry old history).
 // Output names the rule, object and line, never the matched text. Missing or empty rule files fail closed.
 // Usage: node scripts/history-scan.mjs [--repo DIR] [--deny FILE] [--patterns FILE] REF...
@@ -17,8 +17,7 @@ export const SHAPES = [
   ['uuid', /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi],
   ['workers-dev hostname', /\b[a-z0-9-]+\.workers\.dev\b/gi],
   ['tailnet hostname', /\b[a-z0-9-]+\.ts\.net\b/gi],
-  // A host address in 100.64.0.0/10; a range written in CIDR form (followed by "/") is not a host.
-  ['tailnet address', /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b(?!\/)/g],
+  ['tailnet address', /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g],
 ];
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -33,9 +32,12 @@ function loadRules(denyFile, patternsFile) {
 }
 
 // Every rule hit in one text: [rule, line]. Emails outside the allow list are a rule of their own.
+// The one exempt text is the tailnet range's own name, `100.64.0.0/10`; any other address in it is a finding.
+const RANGE_NAME = '100.64.0.0/10';
 function hits(text, rules) {
   const out = [];
-  text.split('\n').forEach((line, i) => {
+  text.split('\n').forEach((raw, i) => {
+    const line = raw.replaceAll(RANGE_NAME, '');
     for (const [name, re] of rules) { re.lastIndex = 0; if (re.test(line)) out.push([name, i + 1]); }
     for (const m of line.matchAll(EMAIL)) if (!ALLOWED_EMAILS.includes(m[0].toLowerCase())) out.push(['email address', i + 1]);
   });
@@ -90,7 +92,8 @@ export function scan({ repo, refs, denyFile, patternsFile }) {
         if (m && m[2] !== IDENTITY) add(`${m[1]} is not ${IDENTITY}`, where);
         if (/^(gpgsig|gpgsig-sha256|mergetag) /.test(h)) add('signature or merge tag header', where);
       }
-      for (const [rule, line] of hits(text.slice(text.indexOf('\n\n') + 2), rules)) add(rule, `${where} message line ${line}`);
+      // Every header and the message are scanned as text too; line numbers count from the first header.
+      for (const [rule, line] of hits(text, rules)) add(rule, `${where} line ${line}`);
     } else if (type === 'tree') {
       for (const n of treeNames(data)) for (const [rule] of hits(n, rules)) add(rule, `${where} entry ${cut(n, rules)}`);
     } else {
@@ -109,7 +112,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const { found, counts } = scan({ repo, refs: args, denyFile, patternsFile });
     for (const f of found) console.log(`FAIL ${f}`);
-    console.log(`history scan: refs ${args.join(' ')}; ${counts.commit} commits, ${counts.tree} trees, ${counts.blob} blobs; ${found.length ? `FAIL (${found.length})` : 'PASS'}`);
+    const rules = loadRules(denyFile, patternsFile);
+    console.log(`history scan: refs ${args.map((r) => cut(r, rules)).join(' ')}; ${counts.commit} commits, ${counts.tree} trees, ${counts.blob} blobs; ${found.length ? `FAIL (${found.length})` : 'PASS'}`);
     process.exit(found.length ? 1 : 0);
   } catch (e) { console.log(`FAIL ${e.message}`); process.exit(1); }
 }
