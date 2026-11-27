@@ -392,3 +392,7 @@ Fix (replaces section 10's "types them from the design"):
 
 Build impact: C2 adds `deploy/VERIFY-PROCEDURE.md` (the commands above, written out) and the plan record pins its
 sha256 at Ben's plan approval. No new machinery.
+
+Setup order (Codex s10-r2, later): the procedure file reaches `main` in its own setup pull request first, reviewed
+by Ben as code owner, and its sha256 is pinned in the plan record then. Only a later deploy merge, whose first
+parent already carries the file, can reach PASS. The deploy key stays absent throughout setup.
