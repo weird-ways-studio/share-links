@@ -9,8 +9,11 @@ export function mintToken() {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-// SHA-256 of the token string's ASCII bytes, as 64 lowercase hex characters.
-export async function hashToken(token) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+// SHA-256 of bytes as 64 lowercase hex characters (also the release blob digest, card C1b).
+export async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+// SHA-256 of the token string's ASCII bytes, as 64 lowercase hex characters.
+export const hashToken = (token) => sha256Hex(new TextEncoder().encode(token));

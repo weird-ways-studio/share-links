@@ -94,7 +94,8 @@ export function createGate({ registry, generation, now = () => Date.now(), maxCa
   }
 
   // serve(request, { app, link }) is supplied by C1b; without it an authorized request gets a fixed 404.
-  async function handle(request, serve) {
+  // onLink(request, { app, link }) runs only after a link request (?s=) is authorized (C1b preview counting).
+  async function handle(request, serve, onLink) {
     const url = new URL(request.url);
     const m = /^\/a\/([^/]+)\/(.*)$/.exec(url.pathname);
     if (!m || !APP.test(m[1])) return text(404, 'Not found.');
@@ -102,8 +103,9 @@ export function createGate({ registry, generation, now = () => Date.now(), maxCa
     const linkToken = m[2] === '' ? url.searchParams.get('s') : null;
     if (linkToken !== null) {
       if (!isToken(linkToken)) return refusal('deny');
-      const { v } = await authorize(linkToken, app);
+      const { v, link } = await authorize(linkToken, app);
       if (v !== 'ok') return refusal(v);
+      onLink?.(request, { app, link });
       return new Response(null, { status: 302, headers: { ...BASE, location: `/a/${app}/`,
         'set-cookie': `s_${app}=${linkToken}; Path=/a/${app}/; Max-Age=${COOKIE_MAX_AGE}; Secure; HttpOnly; SameSite=Lax` } });
     }
