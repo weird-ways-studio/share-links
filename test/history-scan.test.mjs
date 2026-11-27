@@ -69,6 +69,9 @@ test('refused: a secret, a denied literal in any case, a uuid, a workers.dev nam
   fails(repo({ files: { 'h.md': `${'ab'.repeat(16)}\n` } }), /32-hex id at blob/);
   fails(repo({ files: { 'c.md': `host ${[100, 101, 1, 2].join('.')}/32 and range ${[100, 64, 0, 0].join('.')}/10\n` } }), /tailnet address at blob/);
   assert.deepEqual(run(repo({ files: { 'r.md': `range ${[100, 64, 0, 0].join('.')}/10 only\n` } })).found, []);
+  const range = `${[100, 64, 0, 0].join('.')}/10`;
+  fails(repo({ files: { 'x.md': `${range}0 and ${range}.5\n` } }), /tailnet address at blob/); // longer tokens
+  fails(repo({ files: { 'y.md': `named ${range}\n` } }), /denied identifier #2 at blob/, { deny: `${DENIED}\n${range}\n` });
 });
 
 test('refused: a signature header, a tag, a missing ref', () => {

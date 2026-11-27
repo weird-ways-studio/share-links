@@ -32,13 +32,16 @@ function loadRules(denyFile, patternsFile) {
 }
 
 // Every rule hit in one text: [rule, line]. Emails outside the allow list are a rule of their own.
-// The one exempt text is the tailnet range's own name, `100.64.0.0/10`; any other address in it is a finding.
-const RANGE_NAME = '100.64.0.0/10';
+// The one exempt text, for the tailnet-address rule only, is the range's own name `100.64.0.0/10` standing alone;
+// any other address in the range (or that name inside a longer token) is a finding, and every other rule sees it.
+const RANGE_NAME = /(?<![\w.])100\.64\.0\.0\/10(?![\w./])/g;
 function hits(text, rules) {
   const out = [];
-  text.split('\n').forEach((raw, i) => {
-    const line = raw.replaceAll(RANGE_NAME, '');
-    for (const [name, re] of rules) { re.lastIndex = 0; if (re.test(line)) out.push([name, i + 1]); }
+  text.split('\n').forEach((line, i) => {
+    for (const [name, re] of rules) {
+      re.lastIndex = 0;
+      if (re.test(name === 'tailnet address' ? line.replace(RANGE_NAME, '') : line)) out.push([name, i + 1]);
+    }
     for (const m of line.matchAll(EMAIL)) if (!ALLOWED_EMAILS.includes(m[0].toLowerCase())) out.push(['email address', i + 1]);
   });
   return out;

@@ -92,12 +92,13 @@ dc36f104715c041ad2984bf8f0e80e88502b4560 046b66f4105f98447a18a617ed89f8cf4f3e8c1
 
 `npm test` (full, with the browser fixture) on c2 after the rewrite: 110 tests, 110 pass, 0 fail, 0 skipped.
 
-## Size
+## Size (updated after build r2)
 
-Code (tests excluded): src/inert.mjs 17, scripts/render-wrangler.mjs 91, scripts/history-scan.mjs 115,
-scripts/check-workflow.mjs 59: 282 lines with comments, about 230 without. Over the 200-line feature gate, as the
-refinement's size line warned (~210 estimated): the workflow checker (not in the estimate) was added by Codex r1 #9,
-which asked for an exact parse instead of line matching. Each file is one boundary; nothing else was added.
+Code (tests excluded): src/inert.mjs, scripts/render-wrangler.mjs, scripts/history-scan.mjs,
+scripts/check-workflow.mjs: 319 lines with comments, 277 without (the exact reviewed workflow `EXPECTED`, ~35 lines
+of data, came from build r1 #1). Over the 200-line feature gate and the ~210 estimate: drift (Codex build r1 #8,
+r2 #8) for Ben to keep or cut. Justification: each file is one boundary (inert, renderer, scan, workflow check);
+nothing else was added.
 
 ## Bootstrap provenance (activation barrier, build r1 #5)
 
@@ -156,10 +157,58 @@ Never `--all`, `--mirror` or `--tags`. Then confirm on GitHub that `main` is `8c
 - ✗ -> fixed: the repo had no CLAUDE.md / Release Checklist (now added, commit "share-links: CLAUDE.md ...").
 - ⚠ `git diff --check`: trailing double spaces only in the verbatim Codex review files (markdown line breaks; kept
   verbatim).
-- ⚠ size: ~230 code lines, over the 200-line gate and the ~210 estimate (Codex build r1 #8 drift: Ben decides cut or
+- ⚠ size: 277 code lines (see Size), over the 200-line gate and the ~210 estimate (Codex build r1 #8 drift: Ben decides cut or
   keep; justification: the exact workflow checker came from r1 #9).
 - ⚠ `studio-health.py --gate` exit 1 with three MEDIUM findings, none from this work: rules snapshot out of date
   (CLAUDE.md and AGENTS.md copies) and 3 close-recap blocks in 7 days.
 - ⚠ no active Sprint Brief (latest is 2026-05-20, not this card); the refined card is the scope contract.
 - ⚠ the pre-commit guard for share-links is not active until studio-os branch `share-links-deny` merges.
 - Independent /verify (an agent other than the builder) is still owed before the merge ask (playbook.sprint step 4).
+
+## Raw evidence (build r2 #5)
+
+Rewrite preservation check, the exact script (old objects still in the local object store, so it re-runs):
+
+```python
+import sys,subprocess
+S=sys.argv[1]
+mp=dict(l.split() for l in open(f'{S}/map.txt'))
+def info(c):
+    o=subprocess.check_output(['git','log','-1','--format=%T%x09%P%x09%at %ct%x09%an <%ae>|%cn <%ce>%x09%B',c],text=True)
+    t,p,d,ids,msg=o.split('\t',4); return t,p.split(),d,ids,msg
+bad=0
+for old,new in mp.items():
+    to,po,do,io,mo=info(old); tn,pn,dn,i_n,mn=info(new)
+    if to!=tn or [mp[x] for x in po]!=pn or do!=dn or mo!=mn: bad+=1; print('MISMATCH',old[:10])
+    if i_n!='weird-ways <weird.ways@proton.me>|weird-ways <weird.ways@proton.me>': bad+=1; print('ID',new[:10])
+for l in open(f'{S}/old-tips.txt'):
+    b,old=l.split(); new=subprocess.check_output(['git','rev-parse',old if False else mp[old]],text=True).strip()
+    print(b, old,'->',new)
+print('commits',len(mp),'mismatches',bad)
+```
+
+Its output, re-run now:
+
+```
+main aacbb3e7ca672e723920755400cfd5158892eb8f -> 8c10054724470436eeca016519157e8c09646ff1
+c1b 2f58951232aeda77657dbad5b72c44704f657b2b -> 75c03e8ba25e112df15c87aa3686b5fa69f129a8
+c2 531b2319623b231f7a532284850b6d59c26589a8 -> 62df66799df47c721d89e9dea58a43b7fdc1be02
+commits 36 mismatches 0
+```
+
+`git ls-tree main .github/` and `git ls-tree -r --name-only main | grep -c workflows`:
+
+```
+100644 blob c356d8f1a37459026bcbf615b11f50f6fc95e482	.github/CODEOWNERS
+workflow paths on main: 0
+```
+
+Lockfile summary (`grep` over package-lock.json):
+
+```
+     91 registry.npmjs.org
+integrity entries: 91
+    "node_modules/wrangler": {
+      "version": "4.160.1",
+      "resolved": "https://registry.npmjs.org/wrangler/-/wrangler-4.160.1.tgz",
+```

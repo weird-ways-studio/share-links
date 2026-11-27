@@ -110,8 +110,10 @@ commits carry Ben's personal email). Still true at 85d77a5.
    labelled FROM MEMORY (none are VERIFIED: the repo does not exist yet): make public (G1) only after the scan; the
    `main` branch ruleset (PR required, 1 approval, code-owner review, dismiss stale approvals, last-push approval,
    block force push, block deletion, allowed merge method = merge commit only (r3), no bypass list); a **tag ruleset** on all tags (restrict creation, update and
-   deletion, no bypass list), so no tag can exist (r1 #8.1); Actions settings: allow only the two actions at their
-   pinned SHAs (GitHub-authored and verified-creator allowances off), require SHA pinning,
+   deletion, no bypass list), so no tag can exist (r1 #8.1); Actions settings (v1.4): the two pinned actions as the
+   only selected outside actions, GitHub-authored and verified-creator allowances off -- which also admits the
+   organization's own actions and reusable workflows (a relaxation, for Ben to see; compensated by the exact-workflow
+   check and code-owner review), require SHA pinning,
    workflow token read-only, Actions may not create or approve PRs, approval for all outside-contributor runs;
    environment `share-production` (required reviewer benculbert only, prevent self-review, no admin bypass,
    deployment branches = selected **branch** `main` only, no tag rule; then the variables; the secret last). It says
