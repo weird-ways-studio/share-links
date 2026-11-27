@@ -1,0 +1,100 @@
+# C2 build notes
+
+Card C2 (Brain task ed1f8b0e), branch `c2`. Evidence for REFINE-C2.md v1.3 outcomes. All runs 2026-11-26 on the c-box.
+
+## Wrangler flags (Outcome 2, deviation 3) -- VERIFIED against the pinned 4.160.1
+
+`npm ci --ignore-scripts` then `wrangler deploy --help`, both in `sandbox-run` (install with `--net`, help without):
+
+```
+      --tag      A tag for this Worker Version  [string]
+      --message  A descriptive message for this Worker Version  [string]
+      --dry-run  Compile a project and run checks without actually uploading the Worker  [boolean]
+```
+
+## Rendered configs pass wrangler's own checks (Outcomes 3, 4)
+
+`wrangler deploy --dry-run --config deploy/out/<w>.json --tag deadbeef --message "commit deadbeef"` in
+`sandbox-run` (no network), configs rendered from fake values of the right shapes:
+
+- inert gate and inert dashboard: `Total Upload: 0.49 KiB`, `No bindings found.`
+- real gate: `Total Upload: 16.80 KiB`; bindings exactly `env.RELEASES` (KV), `env.REGISTRY` and `env.STATS` (D1),
+  `env.REGISTRY_GENERATION` (variable).
+- With `WRANGLER_LOG=warn` (set in the deploy step) the binding table is not printed, so the public Actions log does
+  not list namespace ids (a dry run printed nothing on success).
+
+## Author rewrite (Outcome 8)
+
+Tags: none. Signatures: 36 of 36 commits `%G? = N` (unsigned). `git filter-branch --env-filter ... --commit-filter
+<log old new> -- --branches` rewrote main, c1b and c2 (36 commits). Check over the logged map: for every commit the
+tree id, the mapped parents, author and committer dates and the full message are identical; 0 mismatches. Branch
+tips: main aacbb3e7ca -> 8c10054724, c1b 2f58951232 -> 75c03e8ba2, c2 531b231962 -> 62df66799d.
+`refs/original/*` removed with `git update-ref -d`. `git log --branches --format='%an <%ae> %cn <%ce>' | sort | uniq -c`:
+`36 weird-ways <weird.ways@proton.me> weird-ways <weird.ways@proton.me>`.
+
+Old-to-new map (old commit, new commit):
+
+```
+a06a7cd3f68ef5bf9a6d55de879c54b8ca117726 cdad63aead870c1e426c30ebe686ea5b1ad6fb5f
+71e909098c255762820c18b1cfc5a7b55fa65a0a 4dfc6dcf11d2903852be1475608f8d43bb44d9e5
+e9bc11dcba112a16fbc413b539e67703541f17ed 84390a8ae70bdc104417e01594d4968cdaf29a93
+4df0797679fe36c6ed9fa83a2b4d377459933ece 130f784dc619aa34c30817b6f34c5e41346e7714
+d6b3ba4332dcdb82b652ecab689cae2359d4c809 1b414c46a4e6b678362e4d099081b2bb48217e8e
+e22191852325614407d649f86d8d72a1f563d798 2f0cf091c1918c1b6d570af015d4b9289055cd51
+037a7a8ad081647ef50646e40784e4dc7d70640b a283a764ec9dc675b2665d60c8eb2f60cf547655
+848a344d7146c0e0eeea5e0a84426f0e70de1641 955ed348a261ef6a02eb3ffe3d684ecdd041ddaa
+a7c5473e5be7dfafc8374c73f7471a57429b56d0 e007cd065ca0562f3b4eea91d33ffcdf8f80e68f
+993217a886022c290cc8d338f32aee4e598ed22f 0d28614aabdce9f38c53b0ab41742d743be4fa61
+2703f1b959e665fd4c0a84d2a3fbdbee73f7586b bd7bdd7cbb613fbc04e834febdb69e63ccc99695
+e9994953b1bafd555c64eae6b7f2a3bd0d9bab3b b4c42dbba5eaa6f654e64ce9a14708e8537a7ba5
+93b0ab12f4e3f13df2ae0e18cde733b61d7e48ef ca3bd95ec0e10ca6efef626b1da5239f03d03a8d
+5831d0fd43c15836248b91a970fd5ebe316e964a 37d53a95fad6f7a90d4e3624c3f2ec261b7313f1
+4ad92104ed4dcfab7d6b2158b334b192eea087f8 7413ea5fa4a9406cdbdf6dce848ed86665413e5c
+a05dba4cf3023297c95322ff237e072c413eb94b 289d4fbda129bb021dddabf6c2d71e9a1f60ea1e
+1f7ee80e68a7dbdacd5ab971ceb34c992af133ca c988cfb14f9eff5e0dd9d91d59396c0130684d27
+cc89a071d047c7262ec596715aaa5a49d7b326b1 5a66af088e2c1a56d8c612a8eef84efd252f2326
+88fa4cca599945243d1f6878047de8a495574613 ef606f16df53d1af33ba2602d474037e0d0b7cb7
+da465f160343137fabf7ba37fae6d233da391eff 4adc06b1619cd0ff1168f71575464cc9b73e3631
+d16e8d64b9c9baa1b3ecfa5845daace681751d26 c7273dcae1a066977bad2d9c72aa32c88a48db17
+4a8f052139d9b3fb930725d4dd63a939707fdf5a 2b485143de81c6f14a759ad7b133c15a59bf0027
+2f58951232aeda77657dbad5b72c44704f657b2b 75c03e8ba25e112df15c87aa3686b5fa69f129a8
+ab55e2b927b44d2067b21a3fa26d86d5e232a4fb a6bba11f59f4fcb0edb5cc2625b1b555101190cf
+85d77a5fa64c84b5e15fbe81ecfe3daca27d3fdb 8dc7ebeb4e467217ac0846169cb79f4d95c04508
+aacbb3e7ca672e723920755400cfd5158892eb8f 8c10054724470436eeca016519157e8c09646ff1
+703658c433ce0714afd0a3bd662b8aafdcf6b015 acd761830f2df65135c04e86481ff5e7768e8d96
+5a2f4a4b0615c493df725b6d1442d2002ef9d147 1e501ea4c6f3d6462909288f7477d18dc7569241
+805fbac67058433ce865157ab2135b81dce468d8 d5428cd6ac1f5559b042bb2155971300555c02e1
+26e2ea7264dd709a11226d964130fa531578bbd8 8a9072da577b5943d2c180e1efc5104e15c7d64a
+63a03fdd921dd36709ebe67753a72cef10878c79 a7a2a0002d9cf4d215d7b2a7da3c602f63a4ec71
+ab452df5b1ae393792d27ca993a4509b9fe23480 798482394b0ae5d7b5929b9684fc54915e8e6c70
+86b93558dadf438191eb1fd6e52228a965648114 1a65c434ebc2b4e03c810242c078e1079094cb0d
+9d9cd46f3ff93086908008d8968b926d17e63a3e 2c2b2a68d107b782555213201074e6107138c807
+dc36f104715c041ad2984bf8f0e80e88502b4560 046b66f4105f98447a18a617ed89f8cf4f3e8c16
+531b2319623b231f7a532284850b6d59c26589a8 62df66799df47c721d89e9dea58a43b7fdc1be02
+```
+
+## History scan and guard (Outcomes 5, 6)
+
+- `node scripts/history-scan.mjs --deny <studio-os branch share-links-deny>/hooks/public-repo-deny/share-links.txt
+  refs/heads/main refs/heads/c2` after the rewrite:
+  `history scan: refs refs/heads/main refs/heads/c2; 36 commits, 73 trees, 103 blobs; PASS`.
+  Before the rewrite the same run failed with 14 findings, all `author/committer is not weird-ways` on C1a's 7 commits.
+- `public_repo_guard.py share-links --all` (from that branch): `PASS public repo share-links: none of 17 denied
+  identifiers in files or history`.
+- Real refusals in a scratch clone: a staged file naming a studio hostname -> guard `FAIL ... denied identifier at
+  plant.md:1`, exit 1; the same file committed with the machine's default (personal) identity -> scan `FAIL author ...`,
+  `FAIL committer ...`, `FAIL denied identifier #7 at blob ... plant.md:1`, exit 1.
+- The deny list and the share-links pre-commit hook are on studio-os branch `share-links-deny` (9e4e74d), not merged:
+  the pre-commit guard is not active for this repo until that branch merges and install-hooks sets
+  `studio.project=share-links`. Until then the guard and scan are run by hand before every push.
+
+## Tests
+
+`npm test` (full, with the browser fixture) on c2 after the rewrite: 110 tests, 110 pass, 0 fail, 0 skipped.
+
+## Size
+
+Code (tests excluded): src/inert.mjs 17, scripts/render-wrangler.mjs 99, scripts/history-scan.mjs 116,
+scripts/check-workflow.mjs 66: ~300 lines with comments, about 240 without. Over the 200-line feature gate, as the
+refinement's size line warned (~210 estimated): the workflow checker (not in the estimate) was added by Codex r1 #9,
+which asked for an exact parse instead of line matching. Each file is one boundary; nothing else was added.
