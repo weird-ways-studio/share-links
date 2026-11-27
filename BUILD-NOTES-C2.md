@@ -98,3 +98,51 @@ Code (tests excluded): src/inert.mjs 17, scripts/render-wrangler.mjs 91, scripts
 scripts/check-workflow.mjs 59: 282 lines with comments, about 230 without. Over the 200-line feature gate, as the
 refinement's size line warned (~210 estimated): the workflow checker (not in the estimate) was added by Codex r1 #9,
 which asked for an exact parse instead of line matching. Each file is one boundary; nothing else was added.
+
+## Bootstrap provenance (activation barrier, build r1 #5)
+
+- **Bootstrap `main`** = `8c10054724470436eeca016519157e8c09646ff1` ("C2: CODEOWNERS -- benculbert owns every path").
+  `git ls-tree -r --name-only main`: C1a/C1b source, schema, tests, docs and `.github/CODEOWNERS` only; **no
+  `.github/workflows/`**. `.github/CODEOWNERS` bytes: `* @benculbert\n`. `npm test` on that commit (temporary
+  worktree): 62 tests, 62 pass. Its first parent is `4dfc...` lineage of the rewritten C1b merge (map above). This is
+  the SHA the published `main` must equal; the independent /verify names it again before the push.
+- **C2 head**: the tip of `c2` at the merge ask (named in the merge-ask message; it changes with each review fix).
+- **Rewrite preservation check** (run once, output above "0 mismatches"): for each `old new` pair in the map,
+  `git log -1 --format='%T%x09%P%x09%at %ct%x09%an <%ae>|%cn <%ce>%x09%B'` of both; tree, mapped parent list, both
+  dates and the full message must be equal and the new identity must be `weird-ways <weird.ways@proton.me>` twice;
+  then each branch's old tip must map to its new tip.
+
+## Lockfile (Outcome 2)
+
+`package-lock.json` (lockfileVersion 3): 91 packages, every `resolved` on `registry.npmjs.org`, 91 `integrity`
+(sha512) entries; `node_modules/wrangler` = 4.160.1 (published 2026-11-11, 15 days before this build). Generated with
+`sandbox-run --net -- npm install --package-lock-only --ignore-scripts`; `npm ci --ignore-scripts` from it succeeded
+in the sandbox.
+
+## Repo request (Outcome 9) -- for the coordinator to file; nothing filed here
+
+Front-desk card entry (`instruction.repository-owner-default` v7):
+
+```
+gh.repo.create {"name": "share-links"}
+```
+
+Card text for Ben: "Make the empty private repository weird-ways-studio/share-links -- the studio share-links
+service (labelled, expiring friend links to static studio apps). Private until you make it public after the history
+scan (your call G1). One Face ID tap."
+
+Repository description (set when it is made, or by Ben in Settings): `Studio share links: labelled, expiring friend
+links to static studio apps (gate and dashboard Workers).`
+
+After the card's entry is done, from `/home/ben/studio/share-links` (agents' token via `studio-os/scripts/gh`
+credential helper, as for other studio repos):
+
+```
+node scripts/history-scan.mjs refs/heads/main refs/heads/c2      # must print PASS (deny list merged or --deny <path>)
+python3 ~/studio/studio-os/scripts/public_repo_guard.py share-links --all
+git remote add origin https://github.com/weird-ways-studio/share-links.git
+git push origin refs/heads/main:refs/heads/main
+git push origin refs/heads/c2:refs/heads/c2
+```
+
+Never `--all`, `--mirror` or `--tags`. Then confirm on GitHub that `main` is `8c10054724...` and has no workflow.

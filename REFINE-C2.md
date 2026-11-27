@@ -111,7 +111,7 @@ commits carry Ben's personal email). Still true at 85d77a5.
    `main` branch ruleset (PR required, 1 approval, code-owner review, dismiss stale approvals, last-push approval,
    block force push, block deletion, allowed merge method = merge commit only (r3), no bypass list); a **tag ruleset** on all tags (restrict creation, update and
    deletion, no bypass list), so no tag can exist (r1 #8.1); Actions settings: allow only the two actions at their
-   pinned SHAs (GitHub-authored and verified-creator allowances off, no reusable workflows), require SHA pinning,
+   pinned SHAs (GitHub-authored and verified-creator allowances off), require SHA pinning,
    workflow token read-only, Actions may not create or approve PRs, approval for all outside-contributor runs;
    environment `share-production` (required reviewer benculbert only, prevent self-review, no admin bypass,
    deployment branches = selected **branch** `main` only, no tag rule; then the variables; the secret last). It says
@@ -240,4 +240,16 @@ r3 (REVIEW-codex-C2-r3.md): r1 #3 provenance (fix-now): the reviewed bootstrap S
 independent /verify and must equal the published `main`; merge method fixed to merge commit, checked by parents
 (bootstrap, approved head) and tree equality, and that merge SHA is the acceptance run's.
 
-Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1; v1.2 after Codex r2; v1.3 after Codex r3.
+## Change during the build (v1.4, from Codex build r1 #7)
+
+Outcome 7's "allow only the two actions ... no reusable workflows" is not a setting GitHub offers as such (FROM
+MEMORY): the narrowest option that admits outside actions, "Allow weird-ways-studio, and select
+non-weird-ways-studio, actions and reusable workflows", always also admits actions and reusable workflows from
+weird-ways-studio repositories. The card now says: the Actions setting admits the two pinned actions plus the
+organization's own; the compensating controls that keep the workflow to exactly the two are the exact-workflow check
+(`scripts/check-workflow.mjs` EXPECTED; one workflow file; any other `uses:` refused) and code-owner review of every
+path. Residual: a reviewed change could add an organization action. C3a's sheet checks whether the live page offers
+anything narrower and uses it if so.
+
+Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1; v1.2 after Codex r2; v1.3 after Codex r3;
+v1.4 during the build (build r1 #7).

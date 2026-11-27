@@ -41,8 +41,10 @@ You are making the repository public and putting the locks on before any deploy 
    - Fork pull request workflows: **Require approval for all external contributors**.
    - Workflow permissions: **Read repository contents and packages permissions**; untick **Allow GitHub Actions to
      create and approve pull requests**. **Save** each section.
-   - Residual: the first option also allows actions and reusable workflows from other weird-ways-studio
-     repositories; the workflow uses none (the agent's checker refuses any other `uses:`).
+   - Residual: this option also allows actions and reusable workflows from other weird-ways-studio repositories
+     (FROM MEMORY: GitHub offers nothing narrower that still admits the two). The workflow uses none: the agent's
+     checker requires the exact reviewed workflow, and every change needs your code-owner review. If the page offers
+     a narrower choice that still allows exactly these two, take it.
 5. **The production environment.** Settings -> Environments -> **New environment** (or open `share-production` if
    it is already listed) -> name `share-production`.
    - **Required reviewers**: tick, add **benculbert** only. Tick **Prevent self-review**.
