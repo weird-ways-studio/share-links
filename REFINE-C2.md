@@ -109,7 +109,7 @@ commits carry Ben's personal email). Still true at 85d77a5.
 7. **docs/GITHUB-SETTINGS.md**: the exact settings Ben applies as benculbert in mobile Safari, grouped by place,
    labelled FROM MEMORY (none are VERIFIED: the repo does not exist yet): make public (G1) only after the scan; the
    `main` branch ruleset (PR required, 1 approval, code-owner review, dismiss stale approvals, last-push approval,
-   block force push, block deletion, no bypass list); a **tag ruleset** on all tags (restrict creation, update and
+   block force push, block deletion, allowed merge method = merge commit only (r3), no bypass list); a **tag ruleset** on all tags (restrict creation, update and
    deletion, no bypass list), so no tag can exist (r1 #8.1); Actions settings: allow only the two actions at their
    pinned SHAs (GitHub-authored and verified-creator allowances off, no reusable workflows), require SHA pinning,
    workflow token read-only, Actions may not create or approve PRs, approval for all outside-contributor runs;
@@ -148,8 +148,14 @@ Ben has applied the ruleset, Actions settings and the protected environment and 
 owner. The C2 merge's own run deploys nothing: the secret does not exist yet (sitting 2 adds it last), so the deploy
 job either waits for Ben's approval, which he rejects, or fails at the empty-token check. Before Ben adds the secret
 (sitting 2) the agent reports, by anonymous reads of the public repo: the ruleset and environment protection as
-applied; the bootstrap `main` SHA equals the scanned one; the C2 merge SHA equals the PR head Ben approved; and every
-run of the workflow is completed (none queued, in progress or waiting for approval); the first deploy that can succeed is the inert
+applied; the published bootstrap `main` SHA equals the **reviewed bootstrap SHA** (the rewritten main tip that this card's
+Codex build review and the independent /verify name in their files, which also ran the scan on it; its code was
+reviewed by Codex and an independent /verify in C1a/C1b, not by benculbert on GitHub -- it carries no workflow and
+runs nowhere until a later PR Ben approves deploys it); the C2 merge is a **merge commit** (the ruleset allows only
+that method, see Outcome 7) whose first parent is the bootstrap SHA, whose second parent is the PR head SHA Ben
+approved, and whose tree equals that head's tree (the C2 branch is based on bootstrap `main`, so the merge adds
+nothing); that merge SHA is the one the acceptance run checked out; and every run of the workflow is completed
+(none queued, in progress or waiting for approval); the first deploy that can succeed is the inert
 one (C3b). Rollback lever: revert PR (approved by benculbert) or Cloudflare's previous-version rollback (plan 2.6).
 
 **Standards.** plan 2.5 (deploy boundary), 2.7 (credentials), 2.8, 2.9 (first exposure);
@@ -228,4 +234,10 @@ to C3b's M7 (fix-now); r1 #3 CODEOWNERS on bootstrap `main`, SHA and run-state c
 r1 #7 refusal fixtures for extra keys, C7 requires a passing step-3 report; r1 #8 pass rules for the new M7 attempts;
 r1 #9 canonical-form check (no duplicate keys), key allowlist, acceptance check on the C2 merge run.
 
-Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1; v1.2 after Codex r2.
+## Changes after Codex r3 (v1.3)
+
+r3 (REVIEW-codex-C2-r3.md): r1 #3 provenance (fix-now): the reviewed bootstrap SHA is named by the build review and
+independent /verify and must equal the published `main`; merge method fixed to merge commit, checked by parents
+(bootstrap, approved head) and tree equality, and that merge SHA is the acceptance run's.
+
+Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1; v1.2 after Codex r2; v1.3 after Codex r3.
