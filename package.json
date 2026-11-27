@@ -2,12 +2,17 @@
   "name": "share-links",
   "private": true,
   "type": "module",
-  "description": "Studio share-links service (gate and dashboard Workers). Local only until card C2.",
+  "description": "Studio share-links service (gate and dashboard Workers). Deployed only by the reviewed GitHub workflow (card C2).",
   "engines": {
     "node": ">=22.5"
   },
   "scripts": {
     "test": "node --test --test-reporter=spec test/*.test.mjs",
-    "bench": "node scripts/bench-digest.mjs"
+    "bench": "node scripts/bench-digest.mjs",
+    "scan-history": "node scripts/history-scan.mjs",
+    "render-config": "node scripts/render-wrangler.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.160.1"
   }
 }
