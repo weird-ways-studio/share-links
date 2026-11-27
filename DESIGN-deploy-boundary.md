@@ -359,3 +359,36 @@ types them from the design, not from a file the builder changed in the same pull
 `<merge>:deploy/workflow/deploy.yml`; `git cat-file blob <id> > deploy.yml`; `sha256sum deploy.yml`. Those commands
 and their raw output are the record; the fetched file goes to the verifier's own Codex review.
 `scripts/verify-merge.mjs` stays a convenience for honest runs and its tests, not the trusted path.
+
+## 10b. Fresh review s10-r1 and the fix (2026-11-27)
+
+Ben chose a fresh short review of section 10 only (signed answer c7301b1e on item f51bc811, option A; confirmed in
+chat 2026-11-27 "Resume shared links."). Codex s10-r1 (REVIEW-codex-recoA-s10-r1.md): **fix-now 1** -- removing the
+script is sound, but "types them from the design" leaves the procedure's source unauthenticated: a builder could
+change the design in an earlier PR or hand the verifier a substituted copy that points it at the safe proposal blob.
+**Later 1** -- section 10 records IDs and hashes but states no PASS conditions.
+
+Fix (replaces section 10's "types them from the design"):
+
+1. **One procedure file, protected by Ben's review.** The exact commands and PASS conditions live in
+   `deploy/VERIFY-PROCEDURE.md` on `main`. `main`'s `.github/CODEOWNERS` is `* @benculbert` with code-owner review
+   required (section 4), so no change to that file reaches `main` without Ben's approval on GitHub.
+2. **Read from the protected base only, pinned by hash.** The verifier takes the file from the merge commit's first
+   parent (`git show <merge>^1:deploy/VERIFY-PROCEDURE.md`) -- the `main` that existed before the pull request --
+   never from the pull request's head, its diff, a working tree, or any message. It computes the file's sha256 and
+   compares it with the hash pinned in the share-links plan record in the Brain (set when Ben approves the plan; a
+   procedure change needs his code-owner approval *and* a new pinned hash). A mismatch withholds PASS.
+3. **Targets bound to GitHub's own record.** The repository, the approved head and the merge ID come from GitHub's
+   API for the pull request Ben approved (merged_by, merge_commit_sha, head.sha), fetched by the verifier with its
+   own read access. The executable target is always `<merge>:.github/workflows/deploy.yml`.
+4. **Everything else is data.** Candidate documents, workflow comments, review files and builder messages may be
+   read as evidence but never change the commands, the review criteria or the target.
+5. **PASS conditions (closes the later item).** PASS only when all hold, each with its raw output recorded:
+   procedure hash equals the pinned hash; fetch of `<merge>` and `<head>` succeeds; `<merge>^@` has exactly two
+   parents and the second equals the approved head; `<merge>^{tree}` equals `<head>^{tree}`; the blob of
+   `<merge>:.github/workflows/deploy.yml` equals the blob of `<head>:.github/workflows/deploy.yml`; the extracted
+   executable blob is reviewed by the verifier's own Codex review with no fix-now finding. Any missing, failed or
+   empty result withholds PASS. The deploy key stays absent until the first PASS under this procedure.
+
+Build impact: C2 adds `deploy/VERIFY-PROCEDURE.md` (the commands above, written out) and the plan record pins its
+sha256 at Ben's plan approval. No new machinery.
