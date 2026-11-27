@@ -39,7 +39,7 @@ withheld.
 set -euo pipefail
 work=$(mktemp -d) && cd "$work"
 
-# A1 -- targets from GitHub, with your own read access (the only authenticated call)
+# A1 -- targets from GitHub, with your own read access (authenticated; A6 is the other)
 pr=<pull request number>                       # from the pull request Ben merged; digits only
 [[ $pr =~ ^[0-9]+$ ]] || exit 1
 gh api "repos/weird-ways-studio/share-links/pulls/$pr" \
@@ -48,29 +48,31 @@ IFS=$'\t' read -r merged merged_by base_repo base_ref merge head < pr.tsv
 [[ $merged == true && $merged_by == benculbert && $base_repo == weird-ways-studio/share-links && $base_ref == main ]] || exit 1
 [[ $merge =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]] || exit 1
 
-# A2 -- anonymous fetch: empty home, no system or global git config, no prompts, no credential environment
-export HOME="$work/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
-unset GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GITHUB_TOKEN GH_TOKEN
-mkdir "$HOME"
-git init --bare check.git
-git -C check.git fetch --no-tags --depth 2 \
+# A2 -- anonymous fetch. Every git command runs through g(): a separate process whose environment is only the
+# variables listed (env -i), an empty home, no system or global config, no prompts, an empty template.
+# The gh calls (A1, A6) keep the verifier's own environment and login.
+mkdir "$work/home" "$work/empty-template"
+g() { env -i PATH=/usr/bin:/bin LANG=C HOME="$work/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_TERMINAL_PROMPT=0 git "$@"; }
+g init --bare --template="$work/empty-template" "$work/check.git"
+g -C "$work/check.git" fetch --no-tags --depth 2 \
   https://github.com/weird-ways-studio/share-links.git "$merge" "$head"
 
 # A3 -- the procedure from the protected base, extracted before hashing
-git -C check.git show "${merge}^1:deploy/VERIFY-PROCEDURE.md" > procedure.md
+g -C "$work/check.git" show "${merge}^1:deploy/VERIFY-PROCEDURE.md" > procedure.md
 test -s procedure.md
 sha256sum procedure.md
 
 # A4 -- parents, trees, workflow blobs
-git -C check.git rev-parse "${merge}^@"
-git -C check.git rev-parse --verify --end-of-options "${merge}^{tree}"
-git -C check.git rev-parse --verify --end-of-options "${head}^{tree}"
-git -C check.git rev-parse --verify --end-of-options "${merge}:.github/workflows/deploy.yml"
-git -C check.git rev-parse --verify --end-of-options "${head}:.github/workflows/deploy.yml"
-git -C check.git rev-parse --verify --end-of-options "${merge}:deploy/workflow/deploy.yml"
+g -C "$work/check.git" rev-parse "${merge}^@"
+g -C "$work/check.git" rev-parse --verify --end-of-options "${merge}^{tree}"
+g -C "$work/check.git" rev-parse --verify --end-of-options "${head}^{tree}"
+g -C "$work/check.git" rev-parse --verify --end-of-options "${merge}:.github/workflows/deploy.yml"
+g -C "$work/check.git" rev-parse --verify --end-of-options "${head}:.github/workflows/deploy.yml"
+g -C "$work/check.git" rev-parse --verify --end-of-options "${merge}:deploy/workflow/deploy.yml"
 
 # A5 -- the executable bytes for review
-git -C check.git cat-file blob "${merge}:.github/workflows/deploy.yml" > deploy.yml
+g -C "$work/check.git" cat-file blob "${merge}:.github/workflows/deploy.yml" > deploy.yml
 test -s deploy.yml
 sha256sum deploy.yml
 
@@ -104,8 +106,9 @@ Codex must report a fix-now finding if any of these does not hold for `deploy.ym
 9. `secrets.` appears in exactly one step, the last; that step refuses an empty key, then runs `wrangler deploy`
    for each Worker tagged with the commit id. No secret is echoed, written to a file, or passed to any other step.
 10. Nothing else: no other trigger (`pull_request_target`, `workflow_run`, `workflow_dispatch`), no other job, no
-    download outside the pinned actions and the npm registry; the only other network use is `wrangler deploy`
-    calling Cloudflare's API in the last step.
+    download outside the pinned actions and the npm registry. Other network use is allowed only for: the read of
+    `main`'s current tip from GitHub in the two tip checks (criteria 4 and 8, e.g. `git ls-remote` of
+    `refs/heads/main`), and `wrangler deploy` calling Cloudflare's API in the last step.
 
 ## PASS conditions -- all must hold, each with its raw output recorded
 
