@@ -69,10 +69,11 @@ only for `main` after you approve it.
 
 Next: the agent opens the C2 pull request and a second, small pull request.
 
-## Visit 2 -- add the workflow, merge C2, and three live checks (when the agent sends the links; about 20 minutes)
+## Visit 2 -- add the workflow, merge C2, and three live checks (when the agent sends the links; about 25 minutes)
 
 The agents cannot write workflow files (GitHub refuses them), so you copy the reviewed one into place yourself.
-No deploy key exists yet, so nothing in this visit can deploy.
+No deploy key exists yet, so nothing in this visit can deploy; that is why steps 13-14 do not wait for the
+independent check.
 
 8. **Copy.** Open the link the agent sends to `deploy/workflow/deploy.yml` on the C2 pull request's branch -> tap
    the **Copy raw file** button above the file (if you cannot see it: **Raw**, then long-press -> **Select All** ->
@@ -82,11 +83,10 @@ No deploy key exists yet, so nothing in this visit can deploy.
 10. **Wait for the agent's check** (about 2 minutes): a comment on the pull request saying the file you committed is
     byte-identical to the reviewed copy and the tests pass. If it says they differ, tell the agent; only you can fix
     a workflow file.
-11. **Approve and merge C2.** **Files changed** -> **Review changes** -> **Approve** -> **Submit review**. If the page
-    says the branch is out of date, tap **Update branch** first. **Merge pull request** -> **Create a merge commit**
-    -> **Confirm merge**. Note the short id in "benculbert merged commit `<id>` into main". Leave its run waiting.
-12. **Merge the small pull request** (link from the agent): **Update branch** if asked -> **Approve** -> **Merge**, as
-    in step 11. Note its merged-commit id too.
+11. **Approve and merge C2**, always in this order: if the page says the branch is out of date, tap **Update branch**
+    and wait for it; then **Files changed** (read the final version) -> **Review changes** -> **Approve** -> **Submit
+    review**; then **Merge pull request** -> **Create a merge commit** -> **Confirm merge**. Note the short id in "benculbert merged commit `<id>` into main". Leave its run waiting.
+12. **Merge the small pull request** (link from the agent), in the same order as step 11. Note its merged-commit id too.
 13. **Approve the old run.** **Actions** -> the `deploy` run whose commit id is C2's (step 11) -> **Review
     deployments** -> tick `share-production` -> **Approve and deploy**. Expected: it stops at "this commit is no
     longer the tip of main". That proves an old approval cannot deploy.
@@ -103,7 +103,8 @@ GitHub stored on `main`, and you get one message with the report.
 
 ## Visit 3 -- variables, then the key (sitting 2, after the Cloudflare account exists; about 5 minutes)
 
-Start only after the agent's message with the passing refusal-proof report and the independent workflow check.
+Start only after the agent's message with the passing refusal-proof report and the independent check of the
+workflow GitHub stored on `main` (PASS, and its own Codex review with no fix-now finding).
 
 16. Settings -> Environments -> `share-production` -> **Environment variables** -> **Add environment variable**,
     once each (values from the Cloudflare step of sitting 2; identifiers, not passwords):
@@ -116,13 +117,20 @@ Start only after the agent's message with the passing refusal-proof report and t
     names it and links it) -> **Re-run all jobs** -> **Review deployments** -> tick `share-production` -> **Approve
     and deploy**. Green after about a minute.
 
-## Each deployment afterwards (about 3 minutes)
+## Each deployment afterwards (about 3 minutes of taps, plus 2 to 5 minutes waiting)
 
-The agent sends the pull request link. **Files changed** -> **Approve** -> (**Update branch** first if the page says
-it is out of date) -> **Merge pull request** -> **Create a merge commit** -> note the merged-commit id -> **Actions**
--> the run with that same commit id (the agent's message links it) -> **Review deployments** -> **Approve and
-deploy**. Approve no run whose commit id you did not just merge. If the pull request changes
-`deploy/workflow/deploy.yml`, do steps 8-10 first, and approve the run only after the independent check's comment.
+The agent sends the pull request link.
+
+1. **Update branch** if the page says it is out of date, and wait for it.
+2. **Files changed** (read the final version) -> **Approve** -> **Merge pull request** -> **Create a merge commit**.
+   Note the short id in "benculbert merged commit `<id>` into main".
+3. **Wait for the independent check's comment** on the pull request (2 to 5 minutes). It must say **PASS** and
+   carry a run link. If it says FAIL, or never comes, approve nothing and tell the agent.
+4. Open the run from that link; check it shows the same short id as step 2 -> **Review deployments** -> **Approve
+   and deploy**. Approve no other run.
+
+If the pull request changes `deploy/workflow/deploy.yml`, do steps 8-10 of Visit 2 before step 1 here; the
+independent check then also includes its own Codex review of the workflow GitHub stored, so it takes about 5 minutes.
 
 ## Facts for the checker (C3a/C3b), not for Ben
 

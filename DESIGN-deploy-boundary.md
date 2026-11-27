@@ -1,7 +1,8 @@
 # Deploy boundary design (card C2, epic ac2d3da0)
 
-v2, 2026-11-26. Answers Codex r1 on Reco A (REVIEW-codex-recoA-r1.md, 8 fix-now) and r2 (REVIEW-codex-recoA-r2.md,
-3 fix-now: r1 #5, #6, #8). Branch `c2`. Changes plan v4
+v3, 2026-11-26. Answers Codex r1 on Reco A (REVIEW-codex-recoA-r1.md, 8 fix-now), r2 and r3 (REVIEW-codex-recoA-r2.md,
+-r3.md: 3 fix-now, r1 #5, #6, #8). v3 applies the section 9 resolutions Ben chose to send to r4 (signed answer
+723e1809, option A). Branch `c2`. Changes plan v4
 section 2.5 in the places named under "Plan changes" at the end; nothing else in the plan changes.
 
 ## 1. Problem and the claim we protect
@@ -112,26 +113,29 @@ Wrangler runs. Wrangler 4.160.1 `deploy --dry-run` accepts both configs step 6 w
 What must be true before a workflow can be handed the key: GitHub's stored, executable workflow is byte-for-byte the
 one the review covered, on the exact commit that will run.
 
-1. **Bind the review to bytes.** The Codex review file names the reviewed copy's git blob id and carries its full
-   text. (Codex cannot compute ids here; the id is the builder's statement, checkable by anyone from the text.)
+1. **Design-time review.** The builder's Codex review of the reviewed copy is design evidence only: the builder
+   assembles what Codex reads and commits the review file, so it cannot be the reference (Codex r3).
 2. **After Ben commits, on the pull request head.** The builder fetches the head and checks the stored
-   `.github/workflows/deploy.yml` has that blob id, runs `npm test` (requires the two copies identical), and comments
-   the result on the pull request; Ben waits for it before approving. This catches paste errors.
-3. **On the merge commit, by someone other than the builder.** After Ben merges and before the key is added (C2) or
-   before Ben approves the run (any later workflow change), an independent verifier -- a separate agent session,
-   playbook.sprint step 4 -- reads the public repository with no credentials (anonymous `git fetch`), computes the
-   blob id of `.github/workflows/deploy.yml` at the merge commit and its sha256, compares them with the reviewed
-   text in the committed review file, and records the raw output on the card and as a pull request comment. Not
-   equal, or not recorded: no key, no run approval.
+   `.github/workflows/deploy.yml` equals the reviewed copy, runs `npm test` (requires the two copies identical), and
+   comments the result on the pull request. This catches paste errors only.
+3. **On the merge commit, by someone other than the builder, with its own review.** After Ben merges, an independent
+   verifier -- a separate agent session, playbook.sprint step 4 -- runs `scripts/verify-merge.mjs` against the
+   public repository with every credential helper switched off (anonymous fetch of the merge commit and the approved
+   head). The script prints the full ids, the merge's parents, whether the merge tree is the approved head's tree,
+   the stored workflow's blob id and sha256 at the merge commit and whether it equals the reviewed copy there, and
+   writes the fetched workflow bytes to a file. **The verifier then runs its own Codex review of exactly that file**
+   (with this design as context; the bundle header names the fetched blob id and the command that produced it) and
+   records, on the card and as a pull request comment: the script's raw output, the Codex command, and Codex's
+   verbatim answer. The reference is GitHub's stored bytes as fetched by the verifier, never a builder-committed
+   file. Condition for the key (C2) or for asking Ben to approve the run (any later workflow change): the script
+   prints PASS and the verifier's Codex review has no fix-now finding.
 4. **At every run.** Step 2 compares the running workflow with the reviewed copy, in code Ben committed. This is
-   protection against accidental divergence after the baseline above, not authentication: a workflow that is not the
-   reviewed one could leave the comparison out.
+   protection against accidental divergence after the baseline above, not authentication.
 
-Limit, stated: the builder assembles what Codex reads, so "Codex reviewed these bytes" rests on the builder's
-honesty and on anyone being able to recheck the text in the review file against the blob. If the builder and the
-verifier were both compromised, the remaining control is Ben's own reading of "Files changed", which GitHub renders
-from its own storage -- the same residual as for Worker code (section 3). The daily checker (C3a) compares the
-workflow on `main` with the last verified blob id: detection after the fact.
+Limit, stated: the verifier session and Codex together are the second reader; if both failed, the remaining control
+is Ben's own reading of "Files changed", which GitHub renders from its own storage -- the same residual as for
+Worker code (section 3). The daily checker (C3a) compares the workflow on `main` with the last verified blob id:
+detection after the fact.
 
 ### 4.5 Required status checks (finding 4)
 
@@ -193,8 +197,28 @@ GitHub accepted the action and whether the gate held:
 7. Live run behaviour (Visit 2): with the C2 run left waiting, Ben merges a second, ordinary pull request, then
    approves the stale C2 run: it must stop at step 2's tip check. The agent re-runs a finished run: record whether
    GitHub refuses, and if it starts, that it waits for Ben again.
-8. The inventory (4.6): the headcount's latest verdict is PASS against a list Ben accepted after Visit 1, and the
-   proof report quotes each installed App's permissions and each agent-readable GitHub credential.
+8. The inventory (4.6): the headcount's latest verdict is PASS against a list Ben accepted after Visit 1. That only
+   says nothing changed since Ben looked, so in addition the report lists **every administrative path** -- each
+   organization owner login, each installed App with an administration-type or write permission, each token the
+   headcount shows, each agent-held GitHub credential -- and for each one the reason an agent cannot use it to change
+   this boundary (rulesets, CODEOWNERS on `main`, the environment, its reviewers, variables or secret, Actions
+   settings) without Ben, with the evidence. Known paths and their reasons today:
+   - `benculbert`: Ben's personal login, in no studio vault.
+   - `weird-ways` sign-in: Ben-only vault (Elevated); no agent can open it.
+   - Agents' token (`weird-ways`): refused by proofs 1-6 on each of those operations (the result, not the wrapper's
+     description, is the evidence).
+   - Front desk main App (`administration: write`, `contents: write`, per front-desk `vault/src/github.ts`): it acts
+     only through a fixed job list (front-desk `src/jobs.ts`); the only GitHub jobs are `gh.repo.create`,
+     `gh.app.baseline` and `gh.reach.baseline`, every job is a Face ID tap, and none edits a ruleset, environment,
+     variable or secret of an existing repository. Existing enforcement evidence, cited by test name: one signed
+     grant admits exactly one call and a replayed or restarted grant is refused (`test/approval.workerd.test.ts`);
+     the standalone vault entry refuses `gh.repo.create` even with a valid signed grant (`test/ghrepo.test.ts`, T4);
+     a bad signed card makes zero GitHub calls (T3); the main App's key is locked to Ben's passkey and its hold
+     lapses if he does not tap (`test/github.test.ts`). Residual: a compromise of the front desk itself (not an
+     agent credential) could use that App.
+   - Front desk headcount App: read-only by its manifest (`test/github.test.ts`, "the headcount App can only read").
+   - Any path the report cannot give a reason for, or any App or token not in the list above: the key stays
+     withheld and the path is filed for Ben.
 
 If any proof fails, or the report is incomplete, the key is not added; the agent files the finding for Ben.
 
@@ -218,17 +242,18 @@ and C7 refinement, noted on those cards.
 
 ### 4.10 Binding Ben's approval to the merged commit (finding 8)
 
-- **Match the commit, from GitHub's own pages.** After Ben merges, the pull request page says "benculbert merged
-  commit `<short id>` into main". He approves only the run whose commit shows that same short id (the run page
-  shows it beside the commit message). Both values are rendered by GitHub, not supplied by an agent, so an extra run
-  started in between (by an agent merging something else Ben approved) cannot be mistaken for his. The agent's
-  message also gives the direct link to that run.
-- **The merged tree is the reviewed tree.** Before merging, if the pull request says the branch is out of date with
-  `main`, Ben taps **Update branch** first (GitHub merges the newer `main`, itself only Ben-approved changes, into
-  the branch), then merges. Then the merge commit's tree is the head's tree. If GitHub reports a conflict, he stops
-  and tells the agent. The independent verifier's post-merge record (4.4 step 3, and for ordinary changes the same
-  anonymous read) states whether the merge commit's tree equals the approved head's tree; when it does not, the
-  difference is reviewed before the run is approved.
+- **Every deployment waits for the verifier's record.** After Ben merges any pull request, workflow change or not,
+  the independent verifier runs `scripts/verify-merge.mjs` on the merge (4.4 step 3; for an ordinary change the
+  workflow part simply confirms nothing changed) and comments on the pull request: the approved head's full id,
+  the full merge id, the run link (`--runs`, read from GitHub's public API), and PASS or FAIL for "merge tree is the
+  approved head's tree" and "stored workflow equals the reviewed copy". Ben approves a run only after that comment
+  says PASS, and only the run it links. When the trees differ (for example `main` moved between Update branch and
+  Merge), the difference is reviewed by Codex and shown to Ben before he approves; it is never waved through.
+- **Match the commit, from GitHub's own pages.** The pull request page says "benculbert merged commit `<short id>`
+  into main"; the run Ben approves shows the same short id. Short ids are for Ben's eyes; the verifier's record keeps
+  the full ids.
+- **Order of taps, everywhere:** Update branch (if GitHub says the branch is out of date), read the final Files
+  changed, Approve, Merge. Updating after approving could dismiss the approval (Codex r3, later).
 - The ruleset admits commits to `main` only through a pull request `benculbert` approved, so every deployable
   commit is made of changes Ben approved; the run approval decides when. Dismiss stale approvals, merge-commit-only,
   no bypass, no force push and no deletion stay on.
@@ -242,16 +267,16 @@ Full taps: `docs/GITHUB-SETTINGS.md` (FROM MEMORY until C3a's reviewed sheet).
   environment (Prevent self-review left off).
 - **Front desk card (about 2 minutes, phone, Face ID; the existing headcount flow).** Accept the GitHub changes
   Visit 1 made (new rulesets, the now-public repository) after reading each line.
-- **Visit 2 (about 20 minutes, once).** Copy the reviewed workflow into place; wait for the agent's comment (about
+- **Visit 2 (about 25 minutes, once).** Copy the reviewed workflow into place; wait for the agent's comment (about
   2 minutes); approve; merge C2 and leave its run waiting; approve and merge a second small pull request; approve the
   stale C2 run (it must stop at "no longer the tip of main"); approve the newer run (it stops at the missing
   variables); open a one-line README pull request for the agent's approval test.
-- **Each later workflow change (about 10 minutes).** Copy, wait for the comment, approve, merge, wait for the
-  verifier's comment, approve the run.
+- **Each later workflow change (about 12 minutes).** Copy, wait for the builder's comment, approve, merge, wait for
+  the verifier's comment (about 5 minutes: it includes its own Codex review), approve the linked run.
 - **Sitting 2's GitHub stop (about 5 minutes).** After the agent's proof report: three variables, then the key
   (pasted only into GitHub, never into chat), then re-run and approve the deploy run: the inert deployment.
-- **Every deployment after that (about 3 minutes).** Approve the pull request (Update branch first if GitHub says it
-  is out of date), merge it, approve the run whose commit matches the merge.
+- **Every deployment after that (about 3 minutes of taps, plus about 2 to 5 minutes waiting).** Update branch if
+  asked, approve, merge, wait for the verifier's PASS comment, approve the run it links (same short id as the merge).
 
 No new credential; no agent access widened.
 
@@ -302,31 +327,18 @@ The pushed branch must be a copy of `c2` rewritten so no commit touches `.github
 then, on the final tip, history-scanned again and its tip tree compared with `c2`'s (`git rev-parse <ref>^{tree}`
 equal) before the push. Commands and their dry-run proof: BUILD-NOTES-C2.md, "Push branch".
 
-## 9. Open at the r3 stop (proposed resolutions, UNREVIEWED)
+## 9. The r3 stop and what changed for r4
 
-Codex r3 (REVIEW-codex-recoA-r3.md) left 3 fix-now open, the same count as r2, so the review rounds stopped (no
-progress) and the findings go to Ben. The key stays absent in every case. What the builder proposes, not yet
-reviewed by Codex:
+Codex r3 left 3 fix-now open (r1 #5, #6, #8), the same count as r2, so the rounds stopped and went to Ben. Ben chose
+option A (signed answer 723e1809): apply the proposed resolutions and run one narrowed Codex round, r4, the last on
+this submission. Applied in v3:
 
-1. **r1 #5, the reference is builder-controlled.** Codex is right: a compromised builder can commit a review file
-   that matches a malicious workflow. Proposed: drop the committed review file as the reference. After the merge, the
-   independent verifier fetches the stored workflow anonymously at the exact merge commit and runs its **own** Codex
-   review of those fetched bytes (with this design as context), recording the command, the fetched blob id and the
-   verbatim answer. No fix-now in that review is the condition for the key (C2) or the run approval (later changes).
-   The builder's earlier review stays design-time evidence only. Residual: the verifier session and Codex together.
-2. **r1 #6, privileged paths not shown closed.** Proposed: the proof report lists every administrative path the
-   headcount shows (each App with administration-type permission, each owner login, each token) with the reason an
-   agent cannot use it to change this boundary without Ben, citing evidence. For the front desk: its GitHub jobs are
-   only `gh.repo.create`, `gh.app.baseline` and `gh.reach.baseline` (front-desk `src/jobs.ts`), each run only after
-   Ben's Face ID approval of a card; the report cites the front desk's existing tests that refuse an unapproved job,
-   and states that none of the three edits rulesets, environments, secrets or variables. Any path without such a
-   reason keeps the key withheld.
-3. **r1 #8, ordinary deployments skip the tree check.** Proposed: every deployment, not only workflow changes,
-   waits for the verifier's comment giving the approved head's full SHA, the full merge SHA, the run link and
-   whether the merge tree equals the head tree; any difference is reviewed before Ben approves the run. Cost: Ben
-   waits about 2 to 5 minutes between merging and approving each run.
-4. **r3 later, step order.** The sheet will read in one order everywhere: Update branch (if asked), read the final
-   Files changed, Approve, Merge.
+1. r1 #5: the reference is GitHub's stored bytes fetched by the verifier, who runs its own Codex review of them;
+   the builder's review file is design evidence only (4.4; `scripts/verify-merge.mjs`, tests in
+   `test/verify-merge.test.mjs`).
+2. r1 #6: every administrative path with its reason and evidence, the front desk's enforcement cited by test name,
+   unknown paths keep the key withheld (4.7 item 8).
+3. r1 #8: every deployment waits for the verifier's PASS record with full ids, run link and tree comparison (4.10).
+4. r3 later: one tap order everywhere (4.10, settings sheet).
 
-Ben's choice at this stop: accept these proposed resolutions for one more narrowed Codex round (recommended), or
-accept the remaining residuals as stated in sections 3 and 4.4 and proceed with the key still gated on the proofs.
+Option B (workflow permission for the agents' token) was not chosen; the token stays without it.

@@ -33,7 +33,8 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
   `.github/workflows/deploy.yml` (the same bytes, committed by Ben only) -- card C2: the deploy boundary
   (DESIGN-deploy-boundary.md). The deploy job runs no repository code: it checks out only the package files, `src/`
   and the two workflow copies, pins the package files by hash, and writes the inert Wrangler configs itself.
-  `scripts/check-workflow.mjs` is the c-box regression check. GitHub settings and Ben's steps: `docs/GITHUB-SETTINGS.md`.
+  `scripts/check-workflow.mjs` is the c-box regression check; `scripts/verify-merge.mjs` is the independent
+  verifier's anonymous record of each merge. GitHub settings and Ben's steps: `docs/GITHUB-SETTINGS.md`.
 - `src/inert.mjs` -- card C2: the inert Worker both Workers run until C7.
 - `scripts/history-scan.mjs` (`npm run scan-history -- refs/heads/main refs/heads/c2`) -- card C2: fails on any
   personal identity, email, secret, denied studio identifier or id shape in everything a push of those refs

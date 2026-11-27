@@ -12,10 +12,13 @@ Plan: studio-os `docs/specifications/beat-em-share/PLAN-ac2d3da0.md` v4. See REA
 - Agents never write `.github/workflows/` (the token cannot) and do not merge (procedure; GitHub cannot enforce
   it). A workflow change is proposed in `deploy/workflow/deploy.yml`; Ben copies it into place, merges, and approves
   only the run whose commit matches his merge (DESIGN-deploy-boundary.md).
-- A pull request that changes the workflow: the builder fetches its head after Ben's commit, checks the live copy
-  has the reviewed blob id named in the Codex review file, and comments the result; after the merge, an agent other
-  than the builder reads the public repo anonymously, compares the stored workflow at the merge commit with the
-  reviewed text, and comments the raw result before Ben is asked to approve the run (or, in C2, before the key).
+- After Ben commits a workflow change, the builder checks the PR head's two copies are identical and comments the
+  result (paste errors only). After **every** merge, an agent other than the builder runs
+  `node scripts/verify-merge.mjs https://github.com/weird-ways-studio/share-links.git <merge> <approved head> --out
+  <dir> --runs weird-ways-studio/share-links` (anonymous), and, when the workflow changed, its own Codex review of
+  the fetched `deploy.yml`; it comments the raw output, the run link and (if any) the verbatim review on the PR. Ben
+  is asked to approve a run only after that comment says PASS with no fix-now finding (DESIGN-deploy-boundary.md 4.4,
+  4.10). In C2, the same record on `main` comes before the key.
 
 ## Release Checklist
 
