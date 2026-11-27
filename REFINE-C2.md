@@ -19,35 +19,54 @@ commits carry Ben's personal email). Still true at 85d77a5.
 1. **Code owner.** `.github/CODEOWNERS` is exactly `* @benculbert`, so every path, including `.github/` and
    `CODEOWNERS` itself, needs benculbert's review once the ruleset (Ben, item 7) requires code-owner review.
    Evidence: file content; a test asserts the exact text.
-2. **Pinned deploy workflow** `.github/workflows/deploy.yml`:
-   - `on: push` to `main` only. No `pull_request`, `pull_request_target`, `workflow_dispatch`, `schedule` or
-     `workflow_run`. Top-level `permissions: {}`; each job `contents: read` only.
-   - Job `test`: GitHub-hosted `ubuntu-24.04`, no environment, never sees the deploy secret; checks out
-     `github.sha`, runs `npm test` with `SKIP_BROWSER=1` (the browser fixture is proven on the c-box before every
-     merge ask; CI's run is a second net, stated as such).
-   - Job `deploy`: `needs: test`, `environment: share-production`, `ubuntu-24.04`. Steps: checkout of exactly
-     `github.sha` with `persist-credentials: false` and `fetch-depth: 1`; refuse unless `HEAD == GITHUB_SHA`,
-     `GITHUB_REF == refs/heads/main`, and `GITHUB_SHA` is still the tip of `main` (read anonymously with
-     `git ls-remote`; a re-run of an old run is refused, so a rollback goes through a revert PR or Cloudflare's
-     version rollback, plan 2.6); `npm ci --ignore-scripts --no-audit --no-fund` from the committed lockfile
-     (wrangler 4.160.1 exact); render the Wrangler configs (item 4); the **last step only** carries
-     `CLOUDFLARE_API_TOKEN` from the environment secret and runs `wrangler deploy` for each Worker with the commit SHA
-     as the version tag and message. No caches, no artifacts, no `actions/cache`, setup-node without `cache:`.
-   - Every action pinned by full commit SHA with the tag in a comment: `actions/checkout@11bd719...` (v4.2.2),
-     `actions/setup-node@49933ea...` (v4.4.0) (VERIFIED: `git ls-remote --tags` on 2026-11-26; both lightweight tags
-     pointing at those commits).
-   - `concurrency: share-production`, `cancel-in-progress: false`, so two deploys never interleave.
-   Evidence: a workflow lint test (Node, no YAML dependency: line rules on the committed file) asserts triggers,
-   permissions, the SHA pins, that the secret name appears exactly once and only in the deploy job's last step, that
-   only the deploy job names the environment, and that no cache/artifact action is used.
+2. **Pinned deploy workflow** `.github/workflows/deploy.yml`, the only file in `.github/workflows/`:
+   - Written in the JSON subset of YAML (r1 #9): no anchors, aliases, multiline scalars or alternative
+     representations exist, so the lint test parses it exactly with `JSON.parse` (no YAML dependency) and asserts the
+     semantics on the parsed object, with refusal fixtures for an extra trigger, an extra job, a second workflow file,
+     an unpinned action, the secret outside the last step, and `vars` not mapped. Whether GitHub accepts the JSON form
+     is FROM MEMORY (JSON is valid YAML 1.2); if GitHub rejects it, no run starts (fails closed) and the first push
+     shows it.
+   - `"on": {"push": {"branches": ["main"]}}` only. No `pull_request`, `pull_request_target`, `workflow_dispatch`,
+     `schedule` or `workflow_run`. Top-level `permissions: {}`; the job `contents: read` only.
+   - **One job** `deploy` (plan 2.5.4, r1 #10): `environment: share-production`, GitHub-hosted `ubuntu-24.04`. It runs
+     no repo tests (tests are the c-box gate: `npm test` incl. the browser fixture, /verify, and an independent
+     /verify before every merge ask). Steps: checkout of exactly `github.sha` (`persist-credentials: false`,
+     `fetch-depth: 1`); refuse unless `HEAD == GITHUB_SHA` and `GITHUB_REF == refs/heads/main`; setup-node 22 (no
+     `cache:`); `npm ci --ignore-scripts --no-audit --no-fund` from the committed lockfile (wrangler 4.160.1 exact);
+     render the Wrangler configs with every input mapped explicitly at step level (`CF_ACCOUNT_ID: ${{
+     vars.CF_ACCOUNT_ID }}` and so on, r1 #2); a tip-of-main check (`git ls-remote`, anonymous) placed immediately
+     before the deploy; the **last step only** carries `CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`,
+     refuses if it is empty, and runs `wrangler deploy` for each Worker with the commit SHA as version tag and message.
+     No caches, no artifacts.
+   - **What is guaranteed (r1 #1).** The guarantee is: *only a commit that reached `main` (which the ruleset admits
+     only through a benculbert-approved PR) and whose exact SHA Ben then approved on the deployment screen is
+     deployed.* The tip check is a narrowing, not a guarantee: it refuses a re-run of an old run and most stale
+     approvals, but `main` can advance between the check and the deploy; in that case the next run (for the newer
+     commit) deploys after it, serialized by `concurrency: share-production` (`cancel-in-progress: false`) -- the
+     group serializes runs of this one workflow; the lint test asserts there is exactly one workflow.
+   - Every action pinned by full commit SHA with the tag in the step name (JSON has no comments): `actions/checkout` 11bd719...
+     (v4.2.2), `actions/setup-node` 49933ea... (v4.4.0) (VERIFIED: `git ls-remote --tags` on 2026-11-26; lightweight
+     tags pointing at those commits).
+   - **Trust inventory (r1 #6).** Every step of the deploy job shares one runner and workspace, so all of it is
+     trusted with the token: the two pinned actions, npm and Node from setup-node, the locked dependency tree (install
+     scripts not run; wrangler and its dependencies run in the last step), and the repo's renderer. Naming the secret
+     only in the last step keeps it out of earlier steps' environment; it is not process isolation.
+   - **Version flags checked now (r1 #10).** `wrangler deploy --help` of the pinned 4.160.1, run in `sandbox-run`, is
+     recorded in the build notes, and `wrangler deploy --dry-run` validates each rendered config (fake ids, no
+     network). C3b confirms the SHA shows on the live version.
 3. **Inert bootstrap mode (plan 2.9 step 2).** `deploy/mode.json` (reviewed, committed) chooses each Worker's mode;
    C2 ships `{"gate": "inert", "dashboard": "inert"}`. `src/inert.mjs` answers every method and path with a fixed 404
    (fixed body, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, `X-Content-Type-Options: nosniff`,
    `Referrer-Policy: no-referrer`), reads no request data and has no bindings. The inert config has no `d1_databases`,
    `kv_namespaces`, `vars`, `routes` or assets, and sets `preview_urls: false`, `workers_dev: true`, observability and
-   logpush off. `real` mode exists for the gate only (bindings REGISTRY, STATS, RELEASES, var REGISTRY_GENERATION);
-   `real` for the dashboard is refused until C4 writes it. Leaving inert is a reviewed PR that edits `mode.json`
-   (C7, after plan 2.9 step 3). Evidence: tests on the inert Worker (methods, paths, headers, body) and on the
+   logpush off. The renderer checks each rendered config against a **key allowlist per mode** (r1 #7): the inert
+   configs may contain only `name`, `main`, `account_id`, `compatibility_date`, `workers_dev`, `preview_urls`,
+   `observability`, `logpush`; any other key (any binding type -- services, R2, Durable Objects, queues, AI, assets,
+   routes, triggers -- or `vars`) is refused. The real gate adds exactly `d1_databases`, `kv_namespaces`, `vars` with
+   fixed binding names. `real` mode exists for the gate only (bindings REGISTRY, STATS, RELEASES, var REGISTRY_GENERATION);
+   `real` for the dashboard is refused until C4 writes it. Leaving inert is a reviewed PR that edits `mode.json`; C2 cannot
+   enforce that plan 2.9 step 3 passed first -- C7's card requires the checker's step-3 report to be linked in that
+   PR (noted for C7, r1 #7). Evidence: tests on the inert Worker (methods, paths, headers, body) and on the
    rendered inert configs (no binding keys).
 4. **Config as a template, no live ids committed.** `deploy/gate.inert.json`, `deploy/gate.real.json`,
    `deploy/dashboard.inert.json` hold `${NAME}` placeholders. `scripts/render-wrangler.mjs` fills them from
@@ -65,42 +84,60 @@ commits carry Ben's personal email). Still true at 85d77a5.
    creates them, before anything uses them. Committed on a studio-os branch (studio-os main is another repo's
    reviewed change). Evidence: `public_repo_guard.py share-links --all` passes on the rewritten history and refuses a
    planted denied identifier in a scratch clone.
-6. **History scan** `scripts/history-scan.mjs` (`npm run scan-history`): over every commit reachable from any ref
-   (`git rev-list --all`), fails on (a) an author or committer identity other than `weird-ways
-   <weird.ways@proton.me>`; (b) any email address in any blob, path or commit message except the allow list
+6. **History scan** `scripts/history-scan.mjs` (`npm run scan-history -- <ref>...`) scans exactly what the first push
+   publishes (r1 #4). The push is explicit: `git push origin refs/heads/main:refs/heads/main` and
+   `refs/heads/c2:refs/heads/c2` only, never `--all`, `--mirror` or `--tags`. The scan takes those refs and fails if
+   any is missing, if the repo has any tag at all (none exist; tags are not pushed), or on any finding in the full
+   object closure `git rev-list --objects <refs>`: (a) every commit's author and committer identity other than
+   `weird-ways <weird.ways@proton.me>`, and any signature header; (b) any email address in any blob (binary blobs
+   read as bytes, NULs dropped), tree entry name, ref name or commit message except the allow list
    (`weird.ways@proton.me`, `noreply@anthropic.com`); (c) any studio secret pattern (studio-os
-   `hooks/secret-patterns.txt`); (d) any deny-list literal (case-insensitive); (e) identifier shapes: 32-hex words,
-   UUIDs, `*.workers.dev` / `*.ts.net` hostnames, 100.64.0.0/10 addresses. Missing or empty pattern or deny files fail
-   closed. Output names commit, path and line and the rule, never the matched text. Evidence: tests in scratch repos,
-   each planting one case (personal author, personal committer, email in a blob, email in a message, secret, deny
-   literal, uuid, workers.dev name, missing deny list) and a clean repo that passes; then the real run on this repo.
+   `hooks/secret-patterns.txt`); (d) any deny-list literal, case-insensitive; (e) identifier shapes: 32-hex words,
+   UUIDs, `<label>.workers.dev` and `<label>.ts.net` hostnames, 100.64.0.0/10 addresses. Missing or empty pattern or
+   deny files fail closed. Output names the object (commit or blob id), path and line and the rule; a path or ref
+   name is printed with the match replaced by `...`, never the matched text. Evidence: refusal tests in scratch repos,
+   one per case (personal author, personal committer, email in a blob, in a binary blob, in a file name, in a message,
+   a secret, a deny literal, a uuid, a workers.dev name, a tag present, a missing deny list), a clean repo that passes,
+   and the output never containing the planted value; then the real run on this repo.
 7. **docs/GITHUB-SETTINGS.md**: the exact settings Ben applies as benculbert in mobile Safari, grouped by place,
    labelled FROM MEMORY (none are VERIFIED: the repo does not exist yet): make public (G1) only after the scan; the
-   `main` ruleset (PR required, 1 approval, code-owner review, dismiss stale approvals, last-push approval, block
-   force push, block deletion, no bypass list); Actions settings (workflow token read-only, Actions may not create or
-   approve PRs, allow only the two pinned actions, require SHA pinning, approval for outside-contributor runs);
+   `main` branch ruleset (PR required, 1 approval, code-owner review, dismiss stale approvals, last-push approval,
+   block force push, block deletion, no bypass list); a **tag ruleset** on all tags (restrict creation, update and
+   deletion, no bypass list), so no tag can exist (r1 #8.1); Actions settings: allow only the two actions at their
+   pinned SHAs (GitHub-authored and verified-creator allowances off, no reusable workflows), require SHA pinning,
+   workflow token read-only, Actions may not create or approve PRs, approval for all outside-contributor runs;
    environment `share-production` (required reviewer benculbert only, prevent self-review, no admin bypass,
-   deployment branches `main` only, then the variables, then the secret last); and the D1 read-replication-off fact
-   for C3b to check. It names the exact login (`benculbert`, Ben's personal GitHub, not in a studio vault: referred
-   to only as "your personal GitHub sign-in").
-8. **Author rewrite.** All branches rewritten (`git filter-branch --env-filter`, built in; git-filter-repo is not
-   installed and installing it would be a new dependency) so every author and committer is `weird-ways
-   <weird.ways@proton.me>`, dates kept; filter-branch's `refs/original/` backups removed with `git update-ref -d` so the
-   scan sees only real refs. Old objects stay in the local reflog (never pushed; push sends reachable objects only).
-   Evidence: `git log --all --format='%an <%ae> %cn <%ce>' | sort -u` shows one identity; scan PASS; `npm test` passes
-   after the rewrite.
+   deployment branches = selected **branch** `main` only, no tag rule; then the variables; the secret last). It says
+   who merges (r1 #8.4): **an agent merges** after Ben's code-owner approval, so the run is initiated by `weird-ways`
+   and Ben can approve the deployment despite self-review prevention; Ben never presses Merge. M7 additions for C3a
+   (r1 #8.3): an agent attempts to edit an environment variable; a tag named `main` is pushed and must not be able to
+   deploy. And the D1 read-replication-off fact for C3b to check. It names the login as "your personal GitHub
+   sign-in (benculbert)" -- a personal account, not in a studio vault.
+8. **Author rewrite (r1 #5).** The repo has no tags (checked; the scan fails on any). Both refs to be pushed
+   (`main`, `c2`) and the merged `c1b` are rewritten with `git filter-branch --env-filter ... -- --branches` (git's
+   own; git-filter-repo is not installed and would be a new dependency) so every author and committer is
+   `weird-ways <weird.ways@proton.me>`, dates kept; no commit is signed (checked with `%G?`). Before the rewrite the
+   old `commit tree parents` list of each branch is saved; after it, a check proves for each branch the same number
+   of commits, the same tree id at every position, and the same parent shape (each new commit's parents map to the
+   new ids of the old parents); the old-to-new map is kept in the build notes. filter-branch's `refs/original/`
+   backups are then removed with `git update-ref -d`. Old objects stay in the local reflog (never pushed; push sends
+   only objects reachable from the pushed refs, which the scan covers). Evidence: the map check, one identity in
+   `git log --branches --format='%an <%ae> %cn <%ce>' | sort -u`, scan PASS, `npm test` passes.
 9. **Repo request text** for the front-desk `gh.repo.create` card (name `share-links`, private, description) and
    the `git remote add` / first push commands for after it exists, written here, not filed (no Brain writes in this
    session; the coordinator files the card).
 
 ## Fit
 
-**How it runs.** Nothing deploys in C2. After the repo exists: an agent pushes `main` once to the empty private repo
-(before any ruleset exists; the workflow runs, `test` passes, `deploy` waits on or fails at the environment -- the
-environment does not exist yet, GitHub creates it unprotected, and no secret exists, so the deploy step fails closed
-at the missing token check). Ben applies the settings in sitting 2 (protection first, secret last). The first deploy
-that can succeed is the inert one (C3b). Rollback lever: revert PR (approved by benculbert) or Cloudflare's
-previous-version rollback (plan 2.6).
+**How it runs.** Nothing deploys in C2. **Activation barrier (r1 #3):** the first push carries `main` *without*
+the workflow (C1a + C1b + the fetch-site change, rewritten) and the `c2` branch with it. A push to `c2` starts no run
+(the workflow triggers on `main` only), so no workflow exists on `main`, and no environment is auto-created, until
+Ben has applied the ruleset, Actions settings and the protected environment and then approved the C2 PR as code
+owner. The C2 merge's own run deploys nothing: the secret does not exist yet (sitting 2 adds it last), so the deploy
+job either waits for Ben's approval, which he rejects, or fails at the empty-token check. Before Ben adds the secret
+(sitting 2) the agent reports, by anonymous reads of the public repo, the ruleset and environment protection as
+applied, the tip SHA of `main`, and that no run is queued or waiting; the first deploy that can succeed is the inert
+one (C3b). Rollback lever: revert PR (approved by benculbert) or Cloudflare's previous-version rollback (plan 2.6).
 
 **Standards.** plan 2.5 (deploy boundary), 2.7 (credentials), 2.8, 2.9 (first exposure);
 instruction.public-repo-no-identifiers (deny list in private studio-os; full history scan before public; the scan
@@ -120,10 +157,9 @@ dependency; Node built-ins only); Native-first (git's own filter-branch, the stu
   `github.sha`, HEAD and tip-of-main checks; a re-run of an old run is refused. Residual: a reviewed but malicious
   change (Codex is the second eye, plan T5).
 - T5c The secret reaches code it should not: environment secret (released only to the approved `deploy` job), named
-  only in the final step; `test` has no environment; no PR triggers, so fork code never runs here. Residual: an
-  earlier step in the deploy job could write `$GITHUB_ENV` to influence the last step (for example `NODE_OPTIONS`);
-  those steps are reviewed repo files and pinned actions; the last step clears `NODE_OPTIONS` and `NODE_PATH`.
-  wrangler itself holds the token, as it must.
+  only in the final step; the job runs no repo tests; no PR triggers, so fork code never runs here. Residual: an
+  earlier step in the deploy job shares the runner and could tamper with the last step (r1 #6): every deploy-job
+  step is in the trust inventory (Outcome 2) and is reviewed or pinned; wrangler itself holds the token, as it must.
 - T5d Supply chain: actions pinned by SHA; npm ci from a lockfile with integrity hashes, `--ignore-scripts`; wrangler
   pinned exact. Residual: a compromised wrangler 4.160.1 release (as published) would see the token.
 - T5e Config injection: values from environment variables (Ben sets them), shape-validated; templates fixed.
@@ -149,14 +185,24 @@ planned, plan section 6); C2 adds no new Ben call. Ben-free for everything else:
 the agent.
 
 **Deviations from the plan (stated, for review).**
-1. Two jobs (`test`, `deploy`) instead of plan 2.5.4's "one job": the test job runs repo tests without the
-   environment, so test code never runs where the secret can be released. The deploy job runs no repo tests.
-2. Deny list file named `share-links.txt`, not plan 2.5.5's `share-gate.txt`: the guard looks it up by repo name.
-3. Version tagging: plan 2.5.4 "each deployed Worker version is tagged with the commit SHA". `wrangler deploy --tag
-   <sha> --message <sha>` is FROM MEMORY; C3b's inert deploy confirms the SHA shows on the version; if the flags
-   differ, C3b fixes them (one line).
-4. Tip-of-main check added (not in the plan): refuses deploying a stale commit by re-run.
-5. CI runs the tests with `SKIP_BROWSER=1`; the browser fixture is a c-box gate, stated.
-6. The lockfile was generated before this refinement was written (same session, sandboxed, no code executed).
+1. (Withdrawn after r1 #10: the workflow is one job, as plan 2.5.4 says.)
+2. Deny list file named `share-links.txt`, not plan 2.5.5's `share-gate.txt`: `public_repo_guard.py` reads
+   `hooks/public-repo-deny/<repo>.txt` for the repo name it is given (VERIFIED in its source).
+3. Version tagging: flags checked against the pinned wrangler's own `--help` in C2; C3b confirms the live result.
+4. Tip-of-main check added (not in the plan): a narrowing against stale re-runs, not a guarantee (Outcome 2).
+5. Workflow written in JSON-form YAML so it can be checked exactly without a YAML dependency.
+6. The lockfile was generated before this refinement was written (same session, sandboxed, no package code run).
+7. First push excludes the workflow from `main` (activation barrier); C2 lands on `main` only through a PR Ben
+   approves.
 
-Refined 2026-11-26 against share-links@85d77a5.
+## Changes after Codex r1 (v1.1)
+
+r1 (REVIEW-codex-C2-r1.md): 1 guarantee restated, tip check is a narrowing (fix-now); 2 explicit `vars` mappings;
+3 activation barrier: no workflow on `main` until protections exist and Ben approves the C2 PR (fix-now); 4 scan
+covers the pushed refs' full object closure, ref names, file names, binary blobs, tags refused, no echo (fix-now);
+5 rewrite with tree/parent preservation proof, tags and signatures checked (fix-now); 6 trust inventory, no
+isolation claim; 7 key allowlist per mode, C7 transition evidence noted for C7; 8 tag ruleset, exact action
+allowlist, merge by agent, M7 additions; 9 JSON-form workflow parsed exactly with refusal fixtures; 10 one job, as
+the plan says (fix-now).
+
+Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1.
