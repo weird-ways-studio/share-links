@@ -10,9 +10,13 @@ export const utcDay = (t) => new Date(t).toISOString().slice(0, 10);
 const isPreview = (req) => PREVIEW_UA.test(req.headers.get('user-agent') || '') &&
   !['same-origin', 'same-site'].includes(req.headers.get('sec-fetch-site'));
 
-// The open rule is HELD for Ben (REFINE-C1b.md item 8): 'plan' is plan section 1's literal definition, 'fetch-site'
-// adds the recommended Sec-Fetch-Site condition; anything else (including unset) counts no opens.
-export function isOpen(req, rule) {
+// The open rule (REFINE-C1b.md item 8; Ben, item 466b348e, option A, 2026-11-26): the default is 'fetch-site' -- a
+// document load of the entry counts only when Sec-Fetch-Site is `none` (typed, bookmarked, home screen) or
+// `cross-site` (tapped from a message), so the app navigating itself is never an open. 'plan' (plan section 1's
+// literal definition) stays selectable. Any other value counts no opens: a typo never silently changes the rule.
+export const DEFAULT_OPEN_RULE = 'fetch-site';
+export function isOpen(req, configured) {
+  const rule = configured === undefined || configured === null || configured === '' ? DEFAULT_OPEN_RULE : configured;
   if (req.headers.get('sec-fetch-dest') !== 'document' || isPreview(req)) return false;
   if (rule === 'plan') return true;
   if (rule === 'fetch-site') return ['none', 'cross-site'].includes(req.headers.get('sec-fetch-site'));

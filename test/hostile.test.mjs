@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { loadPlaywright, setup, runEngine } from './hostile/harness.mjs';
 
-const RULES = ['plan', 'fetch-site']; // both candidate open rules; neither is the shipped default (REFINE item 8)
+const RULES = ['plan', 'fetch-site']; // both open rules; 'fetch-site' is the shipped default (Ben, item 466b348e)
 const RESIDUAL = 'named residual (plan 2.3.4, call N1)';
 const yes = (b) => (b ? 'yes' : 'no');
 // A channel that showed nothing counts as blocked only if its own control fired in that engine.

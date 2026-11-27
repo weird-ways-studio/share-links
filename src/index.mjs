@@ -3,7 +3,7 @@
 //   REGISTRY_GENERATION the generation this deploy accepts (plan 2.6)
 //   RELEASES            KV namespace, releases (read only by this code; written by the c-box publisher, C6)
 //   STATS               D1 database, gate stats (counts only, schema/stats.sql)
-//   OPEN_RULE           'plan' or 'fetch-site'; unset = opens not counted (held for Ben, REFINE-C1b.md item 8)
+//   OPEN_RULE           'fetch-site' (default when unset) or 'plan'; any other value counts no opens (Ben, item 466b348e)
 // One worker per isolate, so the 30 s authorization cache is per isolate and a deploy starts empty.
 import { createWorker } from './gate.mjs';
 import { d1Registry } from './d1-registry.mjs';

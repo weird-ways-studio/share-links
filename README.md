@@ -20,7 +20,9 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
 - `src/gate.mjs` -- card C1b: the outer request boundary (GET/HEAD only, service workers refused, CSP and the full
   security header set on every response) composing C1a and C1b. `src/index.mjs` is the Worker entry.
 - `src/stats.mjs`, `schema/stats.sql` -- card C1b: gate-only stats (opens, previews, UTC days, last seen, gap days).
-  **Open counting is held for Ben**: `OPEN_RULE` unset counts no opens (REFINE-C1b.md item 8).
+  Opens are counted by the `fetch-site` rule by default (Ben, item 466b348e, 2026-11-26): only a document load
+  of the entry with Sec-Fetch-Site `none` or `cross-site`; `OPEN_RULE=plan` selects the literal plan rule; any other
+  value counts no opens.
 - `test/` -- fixture tests with fakes (registry, eventually-consistent KV, stats; real SQLite for the D1 SQL) and
   the hostile-release fixture in Playwright Chromium and WebKit (`test/hostile/`, report in
   `test/hostile/REPORT.md`): `npm test` (Node's built-in runner, no dependencies). The browser fixture needs

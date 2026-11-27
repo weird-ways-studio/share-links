@@ -269,8 +269,17 @@ test('query strings: one test per case (link request only when the first s is pr
   assert.equal(stats.rows.filter((r) => r.kind === 'open').length, 4, 'the four entry requests are opens');
 });
 
-test('open rule held: with OPEN_RULE unset (or unknown) no open is ever counted; previews and gaps still work', async () => {
-  for (const rule of [undefined, '', 'yes', 'PLAN']) {
+test('default open rule: OPEN_RULE unset (or empty) is "fetch-site" -- link or home-screen visits count, self-navigation does not', async () => {
+  for (const rule of [undefined, '']) {
+    make(rule);
+    for (const site of ['none', 'cross-site', 'same-origin', 'same-site']) await doc('/a/hello/', site);
+  }
+  await settle();
+  assert.equal(stats.rows.filter((r) => r.kind === 'open').length, 4, 'none + cross-site, for each of the two configs');
+});
+
+test('unknown OPEN_RULE values count no opens (a typo never silently changes the rule); previews still work', async () => {
+  for (const rule of ['yes', 'PLAN', 'Fetch-Site']) {
     make(rule);
     await doc('/a/hello/');
     await doc('/a/hello/', 'cross-site');
