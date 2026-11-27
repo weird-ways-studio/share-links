@@ -254,3 +254,6 @@ r4 confirmed resolved. Build proceeds on the unaffected parts only.
   previews before relying on preview counts.
 - **Deviations found while building**: Permissions-Policy also denies `clipboard-read`; the fixture adds `<a ping>`,
   `<embed>`, `<base href>`, icon and manifest links to the plan's list. No other departure from the outcome above.
+- **Build review**: Codex build r1 6 fix-now + 1 refinement gap; r2 1 fix-now; r3 0 fix-now, "Ready to merge: yes"
+  (REVIEW-codex-C1b-build-r1..r3.md). Next: an agent other than the builder runs /verify; the card stays open on the
+  held open-counting decision.
