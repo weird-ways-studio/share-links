@@ -301,3 +301,32 @@ The branch's history contains commits that added `.github/workflows/deploy.yml`,
 The pushed branch must be a copy of `c2` rewritten so no commit touches `.github/workflows/` (same trees otherwise),
 then, on the final tip, history-scanned again and its tip tree compared with `c2`'s (`git rev-parse <ref>^{tree}`
 equal) before the push. Commands and their dry-run proof: BUILD-NOTES-C2.md, "Push branch".
+
+## 9. Open at the r3 stop (proposed resolutions, UNREVIEWED)
+
+Codex r3 (REVIEW-codex-recoA-r3.md) left 3 fix-now open, the same count as r2, so the review rounds stopped (no
+progress) and the findings go to Ben. The key stays absent in every case. What the builder proposes, not yet
+reviewed by Codex:
+
+1. **r1 #5, the reference is builder-controlled.** Codex is right: a compromised builder can commit a review file
+   that matches a malicious workflow. Proposed: drop the committed review file as the reference. After the merge, the
+   independent verifier fetches the stored workflow anonymously at the exact merge commit and runs its **own** Codex
+   review of those fetched bytes (with this design as context), recording the command, the fetched blob id and the
+   verbatim answer. No fix-now in that review is the condition for the key (C2) or the run approval (later changes).
+   The builder's earlier review stays design-time evidence only. Residual: the verifier session and Codex together.
+2. **r1 #6, privileged paths not shown closed.** Proposed: the proof report lists every administrative path the
+   headcount shows (each App with administration-type permission, each owner login, each token) with the reason an
+   agent cannot use it to change this boundary without Ben, citing evidence. For the front desk: its GitHub jobs are
+   only `gh.repo.create`, `gh.app.baseline` and `gh.reach.baseline` (front-desk `src/jobs.ts`), each run only after
+   Ben's Face ID approval of a card; the report cites the front desk's existing tests that refuse an unapproved job,
+   and states that none of the three edits rulesets, environments, secrets or variables. Any path without such a
+   reason keeps the key withheld.
+3. **r1 #8, ordinary deployments skip the tree check.** Proposed: every deployment, not only workflow changes,
+   waits for the verifier's comment giving the approved head's full SHA, the full merge SHA, the run link and
+   whether the merge tree equals the head tree; any difference is reviewed before Ben approves the run. Cost: Ben
+   waits about 2 to 5 minutes between merging and approving each run.
+4. **r3 later, step order.** The sheet will read in one order everywhere: Update branch (if asked), read the final
+   Files changed, Approve, Merge.
+
+Ben's choice at this stop: accept these proposed resolutions for one more narrowed Codex round (recommended), or
+accept the remaining residuals as stated in sections 3 and 4.4 and proceed with the key still gated on the proofs.
