@@ -33,9 +33,9 @@
           }
         },
         {
-          "name": "Refuse anything but the pushed main commit, the deploy file set and the reviewed workflow",
+          "name": "Refuse anything but the tip of main, the deploy file set and the reviewed workflow",
           "shell": "bash",
-          "run": "set -euo pipefail\ntest \"$GITHUB_REF\" = refs/heads/main\ntest \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"\ntest -z \"$(find . -path ./.git -prune -o -type l -print)\" || { echo \"a symbolic link was checked out\"; exit 1; }\ntest -z \"$(find . -path ./.git -prune -o ! -type d -print | grep -Ev '^\\./(package\\.json|package-lock\\.json|src/[A-Za-z0-9_-]+\\.mjs|\\.github/workflows/deploy\\.yml|deploy/workflow/deploy\\.yml)$' || true)\" || { echo \"a file outside the deploy set was checked out\"; exit 1; }\ncmp -s .github/workflows/deploy.yml deploy/workflow/deploy.yml || { echo \"this workflow differs from the reviewed copy deploy/workflow/deploy.yml\"; exit 1; }"
+          "run": "set -euo pipefail\ntest \"$GITHUB_REF\" = refs/heads/main\ntest \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"\ntip=\"$(git ls-remote \"https://github.com/${GITHUB_REPOSITORY}.git\" refs/heads/main | cut -f1)\"\ntest \"$tip\" = \"$GITHUB_SHA\" || { echo \"this commit is no longer the tip of main\"; exit 1; }\ntest -z \"$(find . -path ./.git -prune -o -type l -print)\" || { echo \"a symbolic link was checked out\"; exit 1; }\ntest -z \"$(find . -path ./.git -prune -o ! -type d -print | grep -Ev '^\\./(package\\.json|package-lock\\.json|src/[A-Za-z0-9_-]+\\.mjs|\\.github/workflows/deploy\\.yml|deploy/workflow/deploy\\.yml)$' || true)\" || { echo \"a file outside the deploy set was checked out\"; exit 1; }\ncmp -s .github/workflows/deploy.yml deploy/workflow/deploy.yml || { echo \"this workflow differs from the reviewed copy deploy/workflow/deploy.yml\"; exit 1; }"
         },
         {
           "name": "Refuse any dependency tree but the reviewed one (package.json and lockfile pinned here)",
@@ -67,7 +67,7 @@
         {
           "name": "Refuse a commit that is no longer the tip of main",
           "shell": "bash",
-          "run": "set -euo pipefail\ntip=\"$(git ls-remote \"https://github.com/${GITHUB_REPOSITORY}.git\" refs/heads/main | cut -f1)\"\ntest \"$tip\" = \"$GITHUB_SHA\""
+          "run": "set -euo pipefail\ntip=\"$(git ls-remote \"https://github.com/${GITHUB_REPOSITORY}.git\" refs/heads/main | cut -f1)\"\ntest \"$tip\" = \"$GITHUB_SHA\" || { echo \"this commit is no longer the tip of main\"; exit 1; }"
         },
         {
           "name": "Deploy both Workers (the only step that holds the token)",

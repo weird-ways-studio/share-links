@@ -24,6 +24,8 @@ const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'configs', 'tip'
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
 const STEP_KEYS = ['name', 'uses', 'with', 'run', 'env', 'shell'];
+export const TIP = 'tip="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | cut -f1)"';
+export const TIPTEST = 'test "$tip" = "$GITHUB_SHA" || { echo "this commit is no longer the tip of main"; exit 1; }';
 const has = (s, ...parts) => typeof s?.run === 'string' && parts.every((x) => s.run.split('\n').includes(x));
 
 // The steps by role, for tests that run their scripts.
@@ -62,17 +64,17 @@ export function checkWorkflow(text) {
   if (checkout?.uses?.split('@')[0] !== 'actions/checkout' || !same(checkout.with, { ref: '${{ github.sha }}',
     'persist-credentials': false, 'fetch-depth': 1, 'sparse-checkout': DEPLOY_SET.join('\n') + '\n', 'sparse-checkout-cone-mode': false }))
     p.push('step 1 must check out exactly github.sha, only the deploy file set, without persisted credentials');
-  if (!has(refuse, 'set -euo pipefail', 'test "$GITHUB_REF" = refs/heads/main', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"')
+  if (!has(refuse, 'set -euo pipefail', 'test "$GITHUB_REF" = refs/heads/main', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', TIP, TIPTEST)
     || !refuse.run.includes('-type l -print') || !refuse.run.includes('a file outside the deploy set')
     || !refuse.run.includes(`cmp -s ${LIVE} ${STAGING} ||`))
-    p.push('step 2 must refuse another ref or commit, links, files outside the deploy set and a differing workflow');
+    p.push('step 2 must refuse another ref, a commit that is not the tip, links, files outside the deploy set and a differing workflow');
   if (!pins?.run?.includes('sha256sum --check --strict') || !/ package\.json /.test(pins.run) || !/ package-lock\.json /.test(pins.run))
     p.push('step 3 must pin package.json and package-lock.json by sha256');
   if (node?.uses?.split('@')[0] !== 'actions/setup-node' || !same(node.with, { 'node-version': '22.23.4' })) p.push('step 4 must be setup-node 22.23.4 only');
   if (install?.run !== 'npm ci --ignore-scripts --no-audit --no-fund') p.push('step 5 must be npm ci --ignore-scripts');
   if (!same(configs?.env, Object.fromEntries(VARS.map((v) => [v, `\${{ vars.${v} }}`]))) || !configs.run.includes('jq -n'))
     p.push('step 6 must map exactly the three inert inputs from vars and write the configs with jq');
-  if (!has(tip, 'tip="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | cut -f1)"', 'test "$tip" = "$GITHUB_SHA"'))
+  if (!has(tip, 'set -euo pipefail', TIP, TIPTEST))
     p.push('step 7 must be the tip-of-main check');
   if (!same(Object.keys(deploy?.env || {}), ['CLOUDFLARE_API_TOKEN', 'WRANGLER_LOG', 'WRANGLER_SEND_METRICS'])
     || deploy.env.CLOUDFLARE_API_TOKEN !== '${{ secrets.CLOUDFLARE_API_TOKEN }}'

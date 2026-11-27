@@ -104,7 +104,12 @@ function repoWithSparseCheckout() {
   git(d, 'init', '-q'); git(d, 'add', '-A', '-f'); git(d, 'commit', '-qm', 'x');
   const r = spawnSync('git', ['sparse-checkout', 'set', '--no-cone', '--stdin'], { cwd: d, input: DEPLOY_SET.join('\n') + '\n', encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  return { d, env: { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: git(d, 'rev-parse', 'HEAD').stdout.trim() } };
+  // A stand-in for `git ls-remote` (the tip check), so the test needs no network: it prints TEST_TIP.
+  const bin = mkdtempSync(join(tmpdir(), 'share-wf-bin-'));
+  put(bin, 'git', `#!/bin/sh\nif [ "$1" = ls-remote ]; then printf '%s\\trefs/heads/main\\n' "$TEST_TIP"; exit 0; fi\nexec ${spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()} "$@"\n`);
+  spawnSync('chmod', ['+x', join(bin, 'git')]);
+  const sha = git(d, 'rev-parse', 'HEAD').stdout.trim();
+  return { d, env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha, TEST_TIP: sha, GITHUB_REPOSITORY: 'o/r' } };
 }
 const files = (d) => bash("find . -path ./.git -prune -o ! -type d -print | sort", d).stdout.trim().split('\n');
 
@@ -116,10 +121,11 @@ test('the sparse set materializes exactly the deploy file set, and step 2 passes
   rmSync(d, { recursive: true });
 });
 
-test('step 2 refuses: another ref, another commit, an extra file, a link, a nested file, a differing or missing live workflow', () => {
+test('step 2 refuses: another ref, another commit, a stale tip, an extra file, a link, a nested file, a differing or missing live workflow', () => {
   const cases = [
     ['another ref', (d, e) => ({ ...e, GITHUB_REF: 'refs/heads/dev' })],
     ['another commit', (d, e) => ({ ...e, GITHUB_SHA: '0'.repeat(40) })],
+    ['no longer the tip of main', (d, e) => ({ ...e, TEST_TIP: '1'.repeat(40) })],
     ['an .npmrc', (d, e) => { put(d, '.npmrc', 'x\n'); return e; }],
     ['a .env', (d, e) => { put(d, 'src/.env', 'x\n'); return e; }],
     ['a nested module', (d, e) => { put(d, 'src/sub/b.mjs', 'x\n'); return e; }],
@@ -189,5 +195,13 @@ test('step 8 refuses an empty token before running wrangler', () => {
   assert.notEqual(r.status, 0);
   assert.match(r.stdout, /deploy token not set/);
   assert.equal(r.stderr.includes('RAN'), false);
+  rmSync(d, { recursive: true });
+});
+
+test('step 7 refuses a commit that is no longer the tip, and passes when it is', () => {
+  const { d, env } = repoWithSparseCheckout();
+  assert.equal(bash(S.tip.run, d, env).status, 0);
+  const r = bash(S.tip.run, d, { ...env, TEST_TIP: '1'.repeat(40) });
+  assert.notEqual(r.status, 0); assert.match(r.stdout, /no longer the tip of main/);
   rmSync(d, { recursive: true });
 });
