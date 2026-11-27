@@ -94,7 +94,7 @@ dc36f104715c041ad2984bf8f0e80e88502b4560 046b66f4105f98447a18a617ed89f8cf4f3e8c1
 
 ## Size
 
-Code (tests excluded): src/inert.mjs 17, scripts/render-wrangler.mjs 99, scripts/history-scan.mjs 116,
-scripts/check-workflow.mjs 66: ~300 lines with comments, about 240 without. Over the 200-line feature gate, as the
+Code (tests excluded): src/inert.mjs 17, scripts/render-wrangler.mjs 91, scripts/history-scan.mjs 115,
+scripts/check-workflow.mjs 59: 282 lines with comments, about 230 without. Over the 200-line feature gate, as the
 refinement's size line warned (~210 estimated): the workflow checker (not in the estimate) was added by Codex r1 #9,
 which asked for an exact parse instead of line matching. Each file is one boundary; nothing else was added.
