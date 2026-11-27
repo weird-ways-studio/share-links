@@ -277,3 +277,25 @@ index de9941a..ac1282b 100644
 ```
 
 The removed line held the example address in the tailnet range (shown here as `<the original example address>` so this file passes the scan); the added line is the redaction. Nothing else differs.
+
+## Push branch (DESIGN-deploy-boundary.md section 8), rehearsed 2026-11-26
+
+GitHub refuses any pushed commit that touches `.github/workflows/` from the agents' token, and `c2`'s history adds
+that file in early commits. The pushed branch is a rewritten copy; `c2` itself is not rewritten. Rehearsed in a
+scratch clone of this repo at `c2` @d46369d (nothing pushed):
+
+```
+git checkout -b c2-pr c2
+FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --index-filter \
+  'git rm -q --cached --ignore-unmatch -r .github/workflows' -- main..c2-pr
+git log --oneline main..c2-pr -- .github/workflows        # must print nothing
+git update-ref -d refs/original/refs/heads/c2-pr
+node scripts/history-scan.mjs --deny <deny list> refs/heads/main refs/heads/c2-pr
+git push origin refs/heads/c2-pr:refs/heads/c2-pr
+```
+
+Result: commits touching workflows 0; tip tree identical to `c2`'s; 26 commits before and after; one identity
+(`weird-ways <weird.ways@proton.me>`, author and committer); based on `main`; history scan of `main` + `c2-pr`:
+`52 commits, 98 trees, 137 blobs; PASS`. Re-run on the final `c2` tip before the real push (the tip will move).
+Wrangler dry run of the configs the workflow's step 6 writes (fake ids; `sandbox-run`, no network): both
+`Total Upload: 0.49 KiB`, `No bindings found.`
