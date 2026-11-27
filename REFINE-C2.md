@@ -22,10 +22,13 @@ commits carry Ben's personal email). Still true at 85d77a5.
 2. **Pinned deploy workflow** `.github/workflows/deploy.yml`, the only file in `.github/workflows/`:
    - Written in the JSON subset of YAML (r1 #9): no anchors, aliases, multiline scalars or alternative
      representations exist, so the lint test parses it exactly with `JSON.parse` (no YAML dependency) and asserts the
-     semantics on the parsed object, with refusal fixtures for an extra trigger, an extra job, a second workflow file,
+     semantics on the parsed object; the file must equal its own canonical re-serialization
+     (`JSON.stringify(parsed, null, 2)`), which refuses duplicate keys (r2); keys at every level are checked against
+     an allowlist of the GitHub workflow keys this workflow uses (a schema-lite; no validator dependency), with refusal fixtures for an extra trigger, an extra job, a second workflow file,
      an unpinned action, the secret outside the last step, and `vars` not mapped. Whether GitHub accepts the JSON form
-     is FROM MEMORY (JSON is valid YAML 1.2); if GitHub rejects it, no run starts (fails closed) and the first push
-     shows it.
+     is FROM MEMORY (JSON is valid YAML 1.2); if GitHub rejects it, no run starts (fails closed). **Acceptance
+     check (r2):** the C2 merge's own run must start and reach the environment wait (or the empty-token refusal); the
+     agent records that run before sitting 2. Until then the pipeline is "built, acceptance pending".
    - `"on": {"push": {"branches": ["main"]}}` only. No `pull_request`, `pull_request_target`, `workflow_dispatch`,
      `schedule` or `workflow_run`. Top-level `permissions: {}`; the job `contents: read` only.
    - **One job** `deploy` (plan 2.5.4, r1 #10): `environment: share-production`, GitHub-hosted `ubuntu-24.04`. It runs
@@ -38,12 +41,14 @@ commits carry Ben's personal email). Still true at 85d77a5.
      before the deploy; the **last step only** carries `CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`,
      refuses if it is empty, and runs `wrangler deploy` for each Worker with the commit SHA as version tag and message.
      No caches, no artifacts.
-   - **What is guaranteed (r1 #1).** The guarantee is: *only a commit that reached `main` (which the ruleset admits
-     only through a benculbert-approved PR) and whose exact SHA Ben then approved on the deployment screen is
+   - **What is guaranteed (r1 #1, r2).** The guarantee is: *only a commit that reached `main` (which the ruleset
+     admits only through a benculbert-approved PR) and whose exact SHA Ben then approved on the deployment screen is
      deployed.* The tip check is a narrowing, not a guarantee: it refuses a re-run of an old run and most stale
-     approvals, but `main` can advance between the check and the deploy; in that case the next run (for the newer
-     commit) deploys after it, serialized by `concurrency: share-production` (`cancel-in-progress: false`) -- the
-     group serializes runs of this one workflow; the lint test asserts there is exactly one workflow.
+     approvals, but `main` can advance between the check and the deploy, so an approved SHA can become stale while it
+     deploys and stays deployed until a later deployment succeeds; nothing promises that a later run is approved or
+     succeeds. `concurrency: share-production` (`cancel-in-progress: false`) only keeps two runs of this one workflow
+     from deploying at the same time (the lint test asserts exactly one workflow). Delayed approvals, re-runs and a
+     push during a deployment are live behaviour: added to C3b's M7 list, not claimed from local tests.
    - Every action pinned by full commit SHA with the tag in the step name (JSON has no comments): `actions/checkout` 11bd719...
      (v4.2.2), `actions/setup-node` 49933ea... (v4.4.0) (VERIFIED: `git ls-remote --tags` on 2026-11-26; lightweight
      tags pointing at those commits).
@@ -63,10 +68,12 @@ commits carry Ben's personal email). Still true at 85d77a5.
    configs may contain only `name`, `main`, `account_id`, `compatibility_date`, `workers_dev`, `preview_urls`,
    `observability`, `logpush`; any other key (any binding type -- services, R2, Durable Objects, queues, AI, assets,
    routes, triggers -- or `vars`) is refused. The real gate adds exactly `d1_databases`, `kv_namespaces`, `vars` with
-   fixed binding names. `real` mode exists for the gate only (bindings REGISTRY, STATS, RELEASES, var REGISTRY_GENERATION);
+   fixed binding names. Refusal fixtures render a template with each extra key (a service binding, R2, a Durable
+   Object, `assets`, `routes`, `vars` in inert) and assert refusal (r2). `real` mode exists for the gate only (bindings REGISTRY, STATS, RELEASES, var REGISTRY_GENERATION);
    `real` for the dashboard is refused until C4 writes it. Leaving inert is a reviewed PR that edits `mode.json`; C2 cannot
-   enforce that plan 2.9 step 3 passed first -- C7's card requires the checker's step-3 report to be linked in that
-   PR (noted for C7, r1 #7). Evidence: tests on the inert Worker (methods, paths, headers, body) and on the
+   enforce that plan 2.9 step 3 passed first. Noted for C7 (r1 #7, r2): C7 does not ask Ben to approve the real-mode
+   PR or its deployment unless the checker's step-3 report records **passing** Access coverage on every dashboard
+   hostname and inert 404 on every gate hostname that discovery found for the actual deployed Workers. Evidence: tests on the inert Worker (methods, paths, headers, body) and on the
    rendered inert configs (no binding keys).
 4. **Config as a template, no live ids committed.** `deploy/gate.inert.json`, `deploy/gate.real.json`,
    `deploy/dashboard.inert.json` hold `${NAME}` placeholders. `scripts/render-wrangler.mjs` fills them from
@@ -110,8 +117,11 @@ commits carry Ben's personal email). Still true at 85d77a5.
    deployment branches = selected **branch** `main` only, no tag rule; then the variables; the secret last). It says
    who merges (r1 #8.4): **an agent merges** after Ben's code-owner approval, so the run is initiated by `weird-ways`
    and Ben can approve the deployment despite self-review prevention; Ben never presses Merge. M7 additions for C3a
-   (r1 #8.3): an agent attempts to edit an environment variable; a tag named `main` is pushed and must not be able to
-   deploy. And the D1 read-replication-off fact for C3b to check. It names the login as "your personal GitHub
+   (r1 #8.3, r2), each with its pass rule: an agent's token tries to edit an environment variable -- pass = refused;
+   if it is accepted, the deploy secret is not added (or is removed) until Ben decides, filed for him; an agent tries
+   to create a tag named `main` -- pass = refused (this proves the tag ruleset only); the environment's branch-only
+   rule is proven separately by the existing M7 attempt "run a branch workflow that names the environment" -- pass =
+   the job is refused the environment. And the D1 read-replication-off fact for C3b to check. It names the login as "your personal GitHub
    sign-in (benculbert)" -- a personal account, not in a studio vault.
 8. **Author rewrite (r1 #5).** The repo has no tags (checked; the scan fails on any). Both refs to be pushed
    (`main`, `c2`) and the merged `c1b` are rewritten with `git filter-branch --env-filter ... -- --branches` (git's
@@ -129,14 +139,17 @@ commits carry Ben's personal email). Still true at 85d77a5.
 
 ## Fit
 
-**How it runs.** Nothing deploys in C2. **Activation barrier (r1 #3):** the first push carries `main` *without*
-the workflow (C1a + C1b + the fetch-site change, rewritten) and the `c2` branch with it. A push to `c2` starts no run
+**How it runs.** Nothing deploys in C2. **Activation barrier (r1 #3, r2):** the first push carries `main` *without*
+the workflow (C1a + C1b + the fetch-site change + `.github/CODEOWNERS`, rewritten -- CODEOWNERS is committed on
+`main` before the push, so the C2 PR's base branch already names benculbert as owner of every path) and the `c2`
+branch with the workflow. A push to `c2` starts no run
 (the workflow triggers on `main` only), so no workflow exists on `main`, and no environment is auto-created, until
 Ben has applied the ruleset, Actions settings and the protected environment and then approved the C2 PR as code
 owner. The C2 merge's own run deploys nothing: the secret does not exist yet (sitting 2 adds it last), so the deploy
 job either waits for Ben's approval, which he rejects, or fails at the empty-token check. Before Ben adds the secret
-(sitting 2) the agent reports, by anonymous reads of the public repo, the ruleset and environment protection as
-applied, the tip SHA of `main`, and that no run is queued or waiting; the first deploy that can succeed is the inert
+(sitting 2) the agent reports, by anonymous reads of the public repo: the ruleset and environment protection as
+applied; the bootstrap `main` SHA equals the scanned one; the C2 merge SHA equals the PR head Ben approved; and every
+run of the workflow is completed (none queued, in progress or waiting for approval); the first deploy that can succeed is the inert
 one (C3b). Rollback lever: revert PR (approved by benculbert) or Cloudflare's previous-version rollback (plan 2.6).
 
 **Standards.** plan 2.5 (deploy boundary), 2.7 (credentials), 2.8, 2.9 (first exposure);
@@ -154,8 +167,9 @@ dependency; Node built-ins only); Native-first (git's own filter-branch, the stu
   no agent holds). Residual: the ruleset is Ben's step; until it exists, `main` is unprotected -- but the deploy secret
   does not exist either (secret last), so nothing can deploy. The settings sheet orders this.
 - T5b An unreviewed or stale commit is deployed: `on: push` to main only, environment branch rule `main`, checkout of
-  `github.sha`, HEAD and tip-of-main checks; a re-run of an old run is refused. Residual: a reviewed but malicious
-  change (Codex is the second eye, plan T5).
+  `github.sha`, HEAD check, Ben approves the exact SHA. The tip check narrows stale re-runs. Residuals: an approved
+  SHA can be superseded on `main` while it deploys and stays live until a later deploy succeeds; a reviewed but
+  malicious change (Codex is the second eye, plan T5).
 - T5c The secret reaches code it should not: environment secret (released only to the approved `deploy` job), named
   only in the final step; the job runs no repo tests; no PR triggers, so fork code never runs here. Residual: an
   earlier step in the deploy job shares the runner and could tamper with the last step (r1 #6): every deploy-job
@@ -165,7 +179,9 @@ dependency; Node built-ins only); Native-first (git's own filter-branch, the stu
 - T5e Config injection: values from environment variables (Ben sets them), shape-validated; templates fixed.
   Whether an agent's token can edit environment variables is unknown; M7 (C3a/C3b) tests it. A swapped account or
   database id could only point the Worker at another resource the deploy key can reach (the share account only).
-- T5f Leaving inert early: mode is a reviewed file; the real gate cannot render without its ids.
+- T5f Leaving inert early: mode is a reviewed file and the real gate cannot render without its ids, but neither proves
+  plan 2.9 step 3 passed; that prerequisite is C7's (Ben is not asked to approve real mode without the passing
+  report, Outcome 3).
 - T5g Publication leaks (G1): personal email, studio ids or secrets in history -- the history scan plus the guard;
   residual: an identifier on neither list nor matching a shape (Tier 3).
 - T5h GITHUB_TOKEN approves a PR: Actions may not create or approve PRs (setting), token read-only.
@@ -205,4 +221,11 @@ isolation claim; 7 key allowlist per mode, C7 transition evidence noted for C7; 
 allowlist, merge by agent, M7 additions; 9 JSON-form workflow parsed exactly with refusal fixtures; 10 one job, as
 the plan says (fix-now).
 
-Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1.
+## Changes after Codex r2 (v1.2)
+
+r2 (REVIEW-codex-C2-r2.md): r1 #1 no successor-deploy promise, stale-while-deploying residual stated, live race cases
+to C3b's M7 (fix-now); r1 #3 CODEOWNERS on bootstrap `main`, SHA and run-state checks before the secret (fix-now);
+r1 #7 refusal fixtures for extra keys, C7 requires a passing step-3 report; r1 #8 pass rules for the new M7 attempts;
+r1 #9 canonical-form check (no duplicate keys), key allowlist, acceptance check on the C2 merge run.
+
+Refined 2026-11-26 against share-links@85d77a5; v1.1 after Codex r1; v1.2 after Codex r2.
