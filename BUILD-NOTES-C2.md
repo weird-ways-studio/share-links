@@ -146,3 +146,20 @@ git push origin refs/heads/c2:refs/heads/c2
 ```
 
 Never `--all`, `--mirror` or `--tags`. Then confirm on GitHub that `main` is `8c10054724...` and has no workflow.
+
+## Builder /verify (before Codex build r2)
+
+- ✓ `npm test` full: 117 tests, 117 pass (after build r1 fixes).
+- ✓ history scan (main + c2, deny list from studio-os branch) PASS; ✓ `public_repo_guard.py share-links --all` PASS.
+- ✓ `node --check` on every .mjs; ✓ `install-hooks.sh --check` exit 0; ✓ studio-os `tests/test_public_repo_guard.py`
+  8 passed on branch share-links-deny.
+- ✗ -> fixed: the repo had no CLAUDE.md / Release Checklist (now added, commit "share-links: CLAUDE.md ...").
+- ⚠ `git diff --check`: trailing double spaces only in the verbatim Codex review files (markdown line breaks; kept
+  verbatim).
+- ⚠ size: ~230 code lines, over the 200-line gate and the ~210 estimate (Codex build r1 #8 drift: Ben decides cut or
+  keep; justification: the exact workflow checker came from r1 #9).
+- ⚠ `studio-health.py --gate` exit 1 with three MEDIUM findings, none from this work: rules snapshot out of date
+  (CLAUDE.md and AGENTS.md copies) and 3 close-recap blocks in 7 days.
+- ⚠ no active Sprint Brief (latest is 2026-05-20, not this card); the refined card is the scope contract.
+- ⚠ the pre-commit guard for share-links is not active until studio-os branch `share-links-deny` merges.
+- Independent /verify (an agent other than the builder) is still owed before the merge ask (playbook.sprint step 4).
