@@ -219,3 +219,21 @@ The narrowed range exemption made the scan refuse an example address Codex wrote
 line 13 (the old exemption had hidden it -- the bug r1 #2 named). `git filter-branch --tree-filter` over `f1beb84..c2`
 (this card's own unpushed commits) replaced that one example with `100.<x>.<y>.<z>/32` and a redaction note; `git
 diff <old c2> <new c2>` shows only that line. `main` and the first rewrite's map are unaffected. Scan after: PASS.
+
+## Second edit, raw preservation check (build r3)
+
+Old c2 tip `be7bde59d417d4a7076356b3f8ef19a7118fb892`, new `b8a238ffedd60f368da405dbb34014ee43a4c2f0`. For each commit of `f1beb84..tip` in order: parents follow the chain, dates, identities and messages equal; tree difference listed:
+
+```
+commits 7 7
+ec59549946 -> ec59549946 tree diff: none
+c767b97c62 -> c767b97c62 tree diff: none
+6ada98b549 -> 6ada98b549 tree diff: none
+fa13d4e376 -> fa13d4e376 tree diff: none
+3841d60bb4 -> 3841d60bb4 tree diff: none
+7cce39e1af -> 61a7c948ce tree diff: ['REVIEW-codex-C2-build-r1.md']
+be7bde59d4 -> b8a238ffed tree diff: ['REVIEW-codex-C2-build-r1.md']
+mismatches 0
+```
+
+`git diff be7bde5 b8a238f` is exactly the one-line redaction in REVIEW-codex-C2-build-r1.md line 13.
