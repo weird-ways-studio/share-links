@@ -59,8 +59,8 @@ test('the registry schema stores no token and no label', () => {
   assert.throws(() => d1.db.exec("INSERT INTO apps (app) VALUES ('a'); INSERT INTO links (token_hash, app, expires_at) VALUES ('short', 'a', 1)"));
 });
 
-test('no live identifiers in source, schema, deploy templates or workflows', () => {
-  for (const dir of ['src', 'schema', 'deploy', '.github/workflows', 'scripts']) {
+test('no live identifiers in source, schema, scripts or the workflow', () => {
+  for (const dir of ['src', 'schema', 'deploy/workflow', '.github', 'scripts']) {
     for (const f of readdirSync(new URL(`${dir}/`, root), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name)) {
       const body = readFileSync(new URL(`${dir}/${f}`, root), 'utf8');
       assert.doesNotMatch(body, /workers\.dev|benculbert\.com|\b[0-9a-f]{32}\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i, f);

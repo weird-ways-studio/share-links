@@ -1,6 +1,6 @@
 // Card C2: the inert Worker (plan ac2d3da0 v4, 2.9 step 2). The first deployment of both the gate and the dashboard
 // runs this: every method and path gets the same fixed 404. It reads nothing from the request and has no bindings,
-// so an inert deploy can reach no data. Leaving inert is a reviewed edit of deploy/mode.json (REFINE-C2.md item 3).
+// so an inert deploy can reach no data. Leaving inert is a change to the workflow Ben commits (DESIGN-deploy-boundary.md).
 export const INERT_BODY = 'Not found.\n';
 export const INERT_HEADERS = Object.freeze({
   'content-type': 'text/plain; charset=utf-8',
