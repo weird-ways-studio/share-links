@@ -148,6 +148,9 @@ test('probes: app bytes fail and are urgent; anything unrecognised is unreadable
   assert.equal((await run(state('live'), at([404, stall]), { timeoutMs: 20 })).st('probes, sample paths'), 'unreadable');
   const leak = await run(state('live'), at([200, 'Ask the admin to check the 1Password vault']));
   assert.equal(leak.st('probes, sample paths'), 'fail'); assert.equal(leak.st('public error text (part of M10)'), 'fail');
+  const W = Buffer.from('open the vault'), rec = { app: 'hello', version: '1', files: { 'a.txt': { sha256: sha(W), size: W.length } } };
+  const both = await run(state('live'), at([403, W]), { release: { record: rec } }); // a release body under an error status
+  assert.equal(both.st('probes, sample paths'), 'fail'); assert.equal(both.st('public error text (part of M10)'), 'fail');
   assert.equal(classify({ role: 'gate', phase: 'live', status: 403, location: null, body: Buffer.from(DENY_TEXT) }), 'ok');
 });
 
@@ -193,19 +196,22 @@ test('tunnel configs: only a fully resolved inventory passes', () => {
   assert.equal(t([]), 'not-run'); assert.equal(t([L], { needles: [] }), 'not-run');
 });
 
-test('collector: a running tunnel counts only when it equals its inspected unit; any unread part leaves it unproven', () => {
+test('collector: a running tunnel counts only as the unchanged MainPID of its unit; any unread part leaves it unproven', () => {
   const EX = '/usr/bin/cloudflared tunnel --config /x/a.yml run', ok = { status: 0, stdout: 't.service x\n' };
-  const show = { status: 0, stdout: `Id=t.service\nExecStart={ path=/usr/bin/cloudflared ; argv[]=${EX} ; ignore_errors=no ; }\nFragmentPath=/u/t.service\n` };
-  const files = (argv, extra = {}) => ({ '/proc/7/cmdline': argv.split(' ').join('\0'), '/proc/7/status': 'Uid:\t1000\t1000', '/proc/7/cgroup': '0::/system.slice/t.service\n', '/u/t.service': '[Unit]', ...extra });
-  const c = (fs, o = {}) => collectLaunchers({ self: 1000, user: 'me', read: (p) => { if (fs[p] instanceof Error) throw fs[p]; if (!(p in fs)) throw Object.assign(new Error(), { code: 'ENOENT' }); return fs[p]; },
-    list: (d) => { if (o[d]) throw o[d]; return d === '/proc' ? ['7', '8'] : []; }, sc: (scope, cmd) => (o.fail === cmd ? { status: 1, stdout: '' } : cmd === 'show' ? show : ok) });
+  const unit = (pid, argv) => `Id=t.service\nMainPID=${pid}\nExecMainStartTimestamp=@1000\nExecStart={ path=/usr/bin/cloudflared ; argv[]=${argv} ; ignore_errors=no ; }\nFragmentPath=/u/t.service\n`;
+  const files = (argv, extra = {}) => ({ '/proc/7/cmdline': argv.split(' ').join('\0'), '/proc/7/status': 'Uid:\t1000\t1000', '/u/t.service': '[Unit]', ...extra });
+  const c = (fs, o = {}) => collectLaunchers({ self: 1000, user: 'me', mtime: () => o.mtime ?? 900,
+    read: (p) => { if (fs[p] instanceof Error) throw fs[p]; if (!(p in fs)) throw Object.assign(new Error(), { code: 'ENOENT' }); return fs[p]; },
+    list: (d) => { if (o[d]) throw o[d]; if (d === '/proc') return ['7', '8']; throw Object.assign(new Error(), { code: 'ENOENT' }); },
+    sc: (scope, ...a) => (o.fail === a.find((x) => !x.startsWith('-')) ? { status: 1, stdout: '' } : a.includes('show') ? { status: 0, stdout: scope.length ? unit(o.userPid ?? 0, o.userArgv ?? EX) : unit(7, EX) } : ok) });
   const n = (x) => x.launchers.filter((l) => l.exe === 'unresolved').length;
-  assert.deepEqual([n(c(files(EX))), c(files(EX)).others, c(files(EX)).launchers.length], [0, null, 3]); // unit in both fake managers + the process; pid 8 vanished
-  assert.equal(n(c(files('/usr/bin/cloudflared tunnel --config /y/b.yml run'))), 1); // running config differs from the unit
-  assert.equal(n(c(files(EX, { '/proc/7/cgroup': '0::/user.slice/other.service' }))), 1); // not in an inspected unit
+  assert.deepEqual([n(c(files(EX))), c(files(EX)).others, c(files(EX)).launchers.length], [0, null, 3]); // two units + the process; pid 8 vanished
+  assert.equal(n(c(files('/usr/bin/cloudflared tunnel --config /y/b.yml run'))), 1); // running arguments differ from the unit
+  assert.equal(n(c(files(EX), { mtime: 1500 })), 1); // the unit changed after the tunnel started: its environment is unknown
+  assert.equal(n(c(files(EX, { '/proc/7/cmdline': 'cloudflared\0tunnel\0--config\0rel.yml' }), { userArgv: 'cloudflared tunnel --config rel.yml' })), 1); // same unit name in the user manager: matched by pid, not name
   const EACCES = Object.assign(new Error(), { code: 'EACCES' });
   for (const x of [c(files(EX), { fail: 'list-unit-files' }), c(files(EX), { fail: 'show' }), c(files(EX), { '/var/lib/systemd/linger': EACCES }),
-    c(files(EX, { '/proc/8/cmdline': EACCES })), c(files(EX), { '/proc': EACCES })]) assert.ok(x.others);
+    c(files(EX, { '/proc/8/cmdline': EACCES })), c(files(EX), { '/proc': EACCES }), c(files(EX, { '/etc/systemd/system.conf': 'DefaultEnvironment=TUNNEL_TOKEN=x' }))]) assert.ok(x.others);
 });
 
 test('systemctl show: the merged ExecStart (a drop-in over a vendor unit) is what is resolved', () => {
