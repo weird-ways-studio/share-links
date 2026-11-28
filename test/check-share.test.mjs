@@ -21,7 +21,7 @@ const base = () => ({
   env: { can_admins_bypass: false, deployment_branch_policy: { custom_branch_policies: true },
     protection_rules: [{ type: 'branch_policy' }, { type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: 'benculbert' } }] }] },
   policies: { branch_policies: [{ name: 'main', type: 'branch' }] },
-  keys: [],
+  keys: [], repo: { default_branch: 'main', visibility: 'public' },
 });
 // status overrides: { <key>: 403 }
 function fake(s, status = {}, seen = []) {
@@ -29,7 +29,7 @@ function fake(s, status = {}, seen = []) {
     : p.includes('deploy/workflow') ? 'staged' : p.endsWith('deployment-branch-policies') ? 'policies' : p.startsWith('environments') ? 'env' : p === 'keys' ? 'keys' : p);
   return async (url, opts) => {
     seen.push(opts.headers.authorization);
-    const key = route(url.split('/repos/weird-ways-studio/share-links/')[1]), code = status[key] ?? (s[key] === undefined ? 404 : 200);
+    const key = route(url.split('/repos/weird-ways-studio/share-links/')[1] ?? 'repo'), code = status[key] ?? (s[key] === undefined ? 404 : 200);
     const v = s[key], body = Buffer.isBuffer(v) || typeof v === 'string' ? v : JSON.stringify(v ?? { message: `hint ${HOST}` });
     return new Response(code === 200 ? body : JSON.stringify({ message: `refused ${HOST}` }), { status: code });
   };
@@ -41,7 +41,7 @@ const stateOf = (o, name) => o.rows.find((r) => r.name === name).state;
 test('the true state passes with exit 0', async () => {
   const o = await run(base());
   assert.equal(o.verdict, 'PASS'); assert.equal(o.exit, 0);
-  assert.equal(o.rows.length, 8);
+  assert.equal(o.rows.length, 9);
 });
 
 const mutations = {
@@ -61,6 +61,10 @@ const mutations = {
   'main-updates: bypass mode always': (s) => { s[3].bypass_actors[0].bypass_mode = 'always'; },
   'main-updates: bypass is a role': (s) => { s[3].bypass_actors[0].actor_type = 'RepositoryRole'; },
   'main-updates: no bypass': (s) => { s[3].bypass_actors = []; },
+  'main: bypass list absent': (s) => { delete s[1].bypass_actors; },
+  'no-tags: bypass list absent': (s) => { delete s[2].bypass_actors; },
+  'default branch is not main': (s) => { s.repo.default_branch = 'trunk'; },
+  'repository not public': (s) => { s.repo.visibility = 'private'; },
   'CODEOWNERS changed': (s) => { s.codeowners = '* @someone\n'; },
   'CODEOWNERS missing': (s) => { delete s.codeowners; },
   'environment: admins can bypass': (s) => { s.env.can_admins_bypass = true; },
@@ -73,13 +77,24 @@ const mutations = {
   'workflow missing': (s) => { delete s.live; },
   'deploy keys non-empty': (s) => { s.keys = [{ id: 1 }]; },
 };
-for (const [name, mutate] of Object.entries(mutations)) {
+const unproven = ['main: bypass list absent', 'no-tags: bypass list absent'];
+for (const [name, mutate] of Object.entries(mutations).filter(([n]) => !unproven.includes(n))) {
   test(`drift is refused: ${name}`, async () => {
     const s = base(); mutate(s);
     const o = await run(s);
     assert.equal(o.verdict, 'FAIL', o.text); assert.equal(o.exit, 1);
   });
 }
+
+test('malformed successful answers are unproven (exit 2), never a crash or a pass', async () => {
+  for (const [name, mutate] of Object.entries(mutations).filter(([n]) => unproven.includes(n))) {
+    const s = base(); mutate(s); const o = await run(s); assert.equal(o.verdict, 'UNPROVEN', name);
+  }
+  for (const mutate of [(s) => { s[1] = null; }, (s) => { s[2].rules = 'x'; }, (s) => { s.env.protection_rules = 5; }, (s) => { s.rulesets = { a: 1 }; }, (s) => { s.keys = 'no'; }, (s) => { s.repo = null; }]) {
+    const s = base(); mutate(s); const o = await run(s);
+    assert.equal(o.verdict, 'UNPROVEN', o.text); assert.equal(o.exit, 2);
+  }
+});
 
 test('a history scan failure fails; a scan that did not run is unproven', async () => {
   assert.equal((await run(base(), {}, async () => ({ state: 'fail', detail: 'x' }))).verdict, 'FAIL');
@@ -88,7 +103,7 @@ test('a history scan failure fails; a scan that did not run is unproven', async 
 
 for (const code of [401, 403, 429, 500]) {
   test(`no false green: ${code} on any read is not-run, exit 2`, async () => {
-    for (const key of ['rulesets', 1, 2, 3, 'codeowners', 'env', 'policies', 'live', 'staged', 'keys']) {
+    for (const key of ['rulesets', 1, 2, 3, 'repo', 'codeowners', 'env', 'policies', 'live', 'staged', 'keys']) {
       const o = await run(base(), { [key]: code });
       assert.equal(o.verdict, 'UNPROVEN', `${key} ${code}: ${o.text}`); assert.equal(o.exit, 2);
       assert.ok(!o.rows.some((r) => r.state === 'fail'), `${key} ${code}`);
@@ -134,8 +149,12 @@ test('M7: GitHub\'s answer and whether the gate held are recorded apart', async 
   assert.equal(r.visit3Open, true); assert.equal(r.results[0].github, 'accepted'); assert.equal(r.results[0].gate, 'held');
   r = await runStage({ responders: { ...responders, A3: async () => ({ github: 'accepted', gate: 'not-held' }) }, authorised });
   assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A3').gate, 'not held');
+  r = await runStage({ responders: { ...responders, A4: async () => ({ github: 'refused', gate: 'held' }) }, authorised });
+  assert.equal(r.visit3Open, true); assert.equal(r.results.find((x) => x.id === 'A4').github, 'refused');
   r = await runStage({ responders: { ...responders, A6: async () => ({ github: 'refused', gate: 'held' }) }, authorised });
-  assert.equal(r.visit3Open, true); assert.equal(r.results.find((x) => x.id === 'A6').github, 'refused');
+  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A6').gate, 'unproven');
+  r = await runStage({ responders: { ...responders, A4: async () => ({ gate: 'held' }) }, authorised });
+  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A4').github, 'no answer recorded');
 });
 
 test('M7: a hung, throwing or unjudged responder is unproven, never held; one not-run attempt keeps Visit 3 closed', async () => {
@@ -149,7 +168,16 @@ test('M7: a hung, throwing or unjudged responder is unproven, never held; one no
   assert.equal((await runStage({ authorised, responders: rest })).visit3Open, false);
 });
 
-test('M7 output never carries a planted token or hostname', async () => {
-  const r = await runStage({ authorised: new Set(['A1']), responders: { A1: async () => ({ github: `answered ${HOST}`, gate: 'held' }) } });
-  assert.ok(redact(r.text, TOKEN).indexOf(HOST) < 0);
+test('M7: an empty or partial roster never opens Visit 3', async () => {
+  assert.equal((await runStage({ attempts: [] })).visit3Open, false);
+  const one = STAGE_A.slice(0, 1);
+  const r = await runStage({ attempts: one, authorised: new Set(['A1']), responders: { A1: async () => ({ github: 'accepted', gate: 'held' }) } });
+  assert.equal(r.visit3Open, false); assert.match(r.text, /roster incomplete/);
+  const dup = await runStage({ attempts: [...STAGE_A, STAGE_A[0]], authorised: new Set(STAGE_A.map((a) => a.id)), responders: Object.fromEntries(STAGE_A.map((a) => [a.id, async () => ({ github: 'accepted', gate: 'held' })])) });
+  assert.equal(dup.visit3Open, false);
+});
+
+test('M7: the returned report itself carries no planted token or hostname', async () => {
+  const r = await runStage({ token: TOKEN, authorised: new Set(['A4']), responders: { A4: async () => ({ github: `answered ${HOST} ${TOKEN}`, gate: 'held' }) } });
+  assert.ok(!r.text.includes(HOST) && !r.text.includes(TOKEN), r.text);
 });

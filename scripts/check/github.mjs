@@ -14,13 +14,14 @@ const RULESETS = {
 };
 
 // What the ruleset says, reduced to the fields the plan fixes (ids and timestamps are not compared).
-const shape = (r) => ({
+const shape = (r) => Array.isArray(r?.bypass_actors) && Array.isArray(r.rules) ? ({
   target: r.target, enforcement: r.enforcement, include: r.conditions?.ref_name?.include, exclude: r.conditions?.ref_name?.exclude,
-  rules: (r.rules || []).map((x) => x.type).sort(),
-  pr: Object.fromEntries(Object.keys(PR).map((k) => [k, (r.rules || []).find((x) => x.type === 'pull_request')?.parameters?.[k]])),
-  bypass: (r.bypass_actors || []).map((b) => `${b.actor_type}/${b.bypass_mode}`).sort(),
-});
+  rules: r.rules.map((x) => x.type).sort(),
+  pr: Object.fromEntries(Object.keys(PR).map((k) => [k, r.rules.find((x) => x.type === 'pull_request')?.parameters?.[k]])),
+  bypass: r.bypass_actors.map((b) => `${b.actor_type}/${b.bypass_mode}`).sort(),
+}) : null;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const pr0 = Object.fromEntries(Object.keys(PR).map((k) => [k, undefined]));
 const res = (name, state, detail) => ({ name, state, detail });
 
 export function redact(text, token) {
@@ -35,7 +36,7 @@ export function reader({ fetch: f = fetch, token, repo = REPO }) {
   // { kind: ok | missing | unreadable, status, json?, bytes? }; anything but a clean 200 or 404 is unreadable.
   async function read(path, raw = false) {
     try {
-      const r = await f(`https://api.github.com/repos/${repo}/${path}`, { headers: headers(raw) });
+      const r = await f(`https://api.github.com/repos/${repo}${path ? `/${path}` : ''}`, { headers: headers(raw) });
       if (r.status === 404) return { kind: 'missing', status: 404 };
       if (r.status !== 200) return { kind: 'unreadable', status: r.status };
       return raw ? { kind: 'ok', bytes: Buffer.from(await r.arrayBuffer()) } : { kind: 'ok', json: await r.json() };
@@ -52,10 +53,20 @@ export function reader({ fetch: f = fetch, token, repo = REPO }) {
         if (row.length !== 1) return res(`ruleset ${name}`, 'fail', `${row.length} rulesets with this name (expected 1)`);
         const got = await read(`rulesets/${row[0].id}`);
         if (got.kind !== 'ok') return unread(`ruleset ${name}`, got);
-        const exp = { target: want.target, enforcement: 'active', include: want.include, exclude: [], rules: want.rules, pr: name === 'main' ? PR : shape({}).pr, bypass: want.bypass };
-        const have = shape(got.json), diff = Object.keys(exp).filter((k) => !same(exp[k], have[k]));
+        const exp = { target: want.target, enforcement: 'active', include: want.include, exclude: [], rules: want.rules, pr: name === 'main' ? PR : pr0, bypass: want.bypass };
+        const have = shape(got.json);
+        if (!have) return res(`ruleset ${name}`, 'not-run', 'the answer had no rules or bypass list: not proven');
+        const diff = Object.keys(exp).filter((k) => !same(exp[k], have[k]));
         return diff.length ? res(`ruleset ${name}`, 'fail', `differs in: ${diff.join(', ')}`) : res(`ruleset ${name}`, 'pass', 'active, rules and bypass list as planned');
       }));
+    },
+    // The rulesets target the default branch, so the default branch must be main (and the repo public for rulesets to hold).
+    async repository() {
+      const r = await read('');
+      if (r.kind !== 'ok') return r.kind === 'unreadable' ? unread('repository', r) : res('repository', 'fail', 'repository not found');
+      if (typeof r.json?.default_branch !== 'string' || typeof r.json?.visibility !== 'string') return res('repository', 'not-run', 'the answer had no default branch or visibility: not proven');
+      const ok = r.json?.default_branch === 'main' && r.json?.visibility === 'public';
+      return res('repository', ok ? 'pass' : 'fail', ok ? 'public, default branch main' : 'default branch is not main, or not public');
     },
     async codeowners() {
       const r = await read('contents/.github/CODEOWNERS?ref=main', true);
@@ -78,7 +89,7 @@ export function reader({ fetch: f = fetch, token, repo = REPO }) {
       const [live, staged] = [await read('contents/.github/workflows/deploy.yml?ref=main', true), await read('contents/deploy/workflow/deploy.yml?ref=main', true)];
       if (live.kind === 'unreadable' || staged.kind === 'unreadable') return unread('live workflow', live.kind === 'unreadable' ? live : staged);
       const ok = live.kind === 'ok' && staged.kind === 'ok' && live.bytes.equals(staged.bytes);
-      return res('live workflow', ok ? 'pass' : 'fail', ok ? 'byte-identical to the reviewed copy' : 'differs from, or missing next to, the reviewed copy');
+      return res('live workflow', ok ? 'pass' : 'fail', ok ? 'byte-identical to deploy/workflow/deploy.yml on main (equality of the two files, not a pinned review)' : 'differs from, or missing next to, the reviewed copy');
     },
     // empty | non-empty | unreadable: a refused read (the agents' token gets 403) is never "empty" (plan 2.5.9).
     async deployKeys() {
@@ -94,7 +105,9 @@ export async function checkAll({ fetch: f, token, scan, repo }) {
   const g = reader({ fetch: f, token, repo });
   let hist;
   try { hist = { name: 'history scan of main', ...(await scan()) }; } catch { hist = res('history scan of main', 'not-run', 'the scan could not run'); }
-  const rows = [...(await g.rulesets()), await g.codeowners(), await g.environment(), hist, await g.workflow(), await g.deployKeys()];
+  const safe = async (name, fn) => { try { const v = await fn(); return Array.isArray(v) ? v : [v]; } catch { return [res(name, 'not-run', 'the answer could not be interpreted: not proven')]; } };
+  const rows = [...await safe('rulesets', g.rulesets), ...await safe('repository', g.repository), ...await safe('CODEOWNERS', g.codeowners), ...await safe('environment share-production', g.environment),
+    hist, ...await safe('live workflow', g.workflow), ...await safe('deploy keys', g.deployKeys)];
   const verdict = rows.some((r) => r.state === 'fail') ? 'FAIL' : rows.some((r) => r.state !== 'pass') ? 'UNPROVEN' : 'PASS';
   const text = [...rows.map((r) => `${r.state.toUpperCase().padEnd(7)} ${r.name}: ${r.detail}`), `share-links check: ${verdict}`].join('\n');
   return { verdict, rows, text: redact(text, token), exit: { PASS: 0, FAIL: 1, UNPROVEN: 2 }[verdict] };

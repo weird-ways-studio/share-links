@@ -1,7 +1,7 @@
 # Sitting 2, remaining steps: Visit 3 (Ben's phone sheet)
 
 Card C3a-1 (Brain task 62aaec9f), epic ac2d3da0, plan v5.2 sections 2.5.9, 6.2 and 12. Companion to
-`docs/GITHUB-SETTINGS.md` (Visit 3 there is the same three steps; this sheet adds the Cloudflare and 1Password legs,
+`docs/GITHUB-SETTINGS.md` (Visit 3 there is the same three steps; this sheet adds the Cloudflare and key-copy legs,
 the order, and what to expect).
 
 ## Where you are
@@ -28,16 +28,16 @@ the chat too; the repository is public.
 ## Place 1 -- Cloudflare dashboard (about 2 minutes, Safari)
 
 1. **Copy the account id.** Open `https://dash.cloudflare.com` and stay signed in as the share account
-   (you were in the first half). If it asks you to sign in, use the share-account login in vault **Weird Ways --
-   Elevated**; the agent's go message names that item's exact title and username (it is not in the credential map
-   yet, and the agent adds it after this sitting). If Safari shows a different Cloudflare account, sign out first. On the account's home page tap the three dots next to
-   the account name -> **Copy account ID**. Shape: 32 characters, digits and letters a-f. Why: GitHub needs it to
+   (you were in the first half). If it asks you to sign in, use the share account's login; the agent's go message
+   names the exact item and username (this sheet is public, so it cannot say where credentials are kept). If Safari
+   shows a different Cloudflare account, sign out first. On the account's home page tap the three dots next to the
+   account name -> **Copy account ID**. Shape: 32 characters, digits and letters a-f. Why: GitHub needs it to
    tell Wrangler (Cloudflare's deploy tool) which account to deploy into. Next: go to GitHub; keep this value on
    the clipboard (the phone holds one value at a time).
 
 ## Place 2 -- GitHub in Safari, signed in as benculbert (about 5 minutes)
 
-Your personal GitHub sign-in (not a studio vault item). Repository `weird-ways-studio/share-links`. If a page shows no
+Your personal GitHub sign-in (your personal login). Repository `weird-ways-studio/share-links`. If a page shows no
 **Settings** tab, scroll to the bottom and tap **Desktop version**.
 
 2. **Deploy-key look first (about 1 minute).** Settings -> **Deploy keys**. The list must be **empty** ("There are no
@@ -51,15 +51,14 @@ Your personal GitHub sign-in (not a studio vault item). Repository `weird-ways-s
      digits and `-`, starting with a letter, and different from each other).
    Expected: three rows listed under Environment variables. If the run in step 6 stops with "... is not set or
    malformed", one of them has a typo; fix it and re-run.
-4. **Go to 1Password** for the key. Return trip: needed because the phone clipboard holds one value, and you copied the
+4. **Go to the saved key** (Place 3). Return trip: needed because the phone clipboard holds one value, and you copied the
    account id first.
 
-## Place 3 -- 1Password app (about 1 minute)
+## Place 3 -- where the agent's go message says the deploy key is kept (about 1 minute)
 
-Open the 1Password app -> vault **Weird Ways -- Elevated** -> item **Cloudflare share - deploy key** (field
-`credential`). Tap the `credential` field to copy it. Shape: one line of about 40 letters, digits, `-` and `_`. Do
-not reveal it on screen or paste it anywhere but step 5. (The item map `docs/1PASSWORD-ITEMS.md` in studio-os does
-not list this item yet; the agent adds it after this sitting. The item needs no username for this step.)
+Open the saved deploy key exactly as the agent's go message describes (item, vault and field are named there, not
+here: this repository is public) and copy the key field. Shape: one line of about 40 letters, digits, `-` and `_`.
+Do not reveal it on screen or paste it anywhere but step 5.
 
 ## Place 2 again -- GitHub (about 3 minutes; the one forced return trip, for the clipboard)
 

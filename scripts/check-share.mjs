@@ -26,6 +26,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!token) { console.error('share-links check: GH_TOKEN is not set'); process.exit(2); }
   const out = await checkAll({ token, scan: async () => realScan(extra) });
   console.log(out.text);
-  console.log((await runStage({})).text);
+  console.log((await runStage({ token })).text);
   process.exit(out.exit);
 }
