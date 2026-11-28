@@ -165,6 +165,8 @@ v5.1 section 12, M7-A1 to M7-A9), then Visit 3.
 ## Each deployment afterwards (about 3 minutes of taps, plus 2 to 5 minutes waiting)
 
 The agent sends the pull request link (an agent's pull request, kept up to date with `main` by the agent).
+Open it in **Safari, not the GitHub app**: paste the address into Safari's address bar, so the app does not capture
+the link (FROM MEMORY: the app does not show every merge option the web page does, including the bypass box).
 
 0. **First, reject older waiting runs (agent's reminder, you do it).** **Actions** -> filter **Status: Waiting** -> open
    each older `deploy` run -> **Review deployments** -> tick `share-production` -> **Reject**. Why: the workflow's
@@ -173,6 +175,10 @@ The agent sends the pull request link (an agent's pull request, kept up to date 
 1. **Never tap Update branch.** If the page says the branch is out of date, tell the agent and wait.
 2. **Files changed** (read the final version) -> **Approve** -> **Merge pull request** -> **Create a merge commit**.
    Note the short id in "benculbert merged commit `<id>` into main".
+2a. **A tool-only change (the agent's message says so, for example the checker): reject its run, and you are done.**
+   **Actions** -> the new `deploy` run -> **Review deployments** -> tick `share-production` -> **Reject**. Skip steps
+   3-4. Why: nothing in the service changed, so nothing is deployed (until sitting 2 such a run fails closed anyway).
+   Any other change: go on to step 3.
 3. **Wait for the independent check's comment** on the pull request (2 to 5 minutes). It must say **PASS** and
    carry a run link. If it says FAIL, or never comes, approve nothing and tell the agent.
 4. Open the run from that link; check it shows the same short id as step 2 -> **Review deployments** -> **Approve
