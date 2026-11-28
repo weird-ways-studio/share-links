@@ -10,7 +10,7 @@ import { INERT_BODY } from '../../src/inert.mjs';
 import { INCOMPLETE_TEXT } from '../../src/serve.mjs';
 
 const API = 'https://api.cloudflare.com/client/v4', PER = 50, MAX_PAGES = 10;
-export const MAX_PROBES = 60, MAX_FILES = 200;
+export const MAX_PROBES = 60, MAX_FILES = 200, MAX_BODY = 262144;
 export const PATHS = ['/', '/a/hello/', '/a/hello/version', '/a/hello/v/1/index.html', '/favicon.ico'];
 // Canonical expectations (plan 2.1, 2.9 step 2); never taken from an answer.
 const BINDINGS = { inert: { gate: [], dashboard: [] },
@@ -38,7 +38,7 @@ export function api({ fetch: f = fetch, token }) {
       const i = r.info, res = r.result;
       if (!Array.isArray(res) || !isObj(i) || ![i.page, i.per_page, i.total_pages, i.total_count].every(int)) return bad('list not complete');
       if (!res.every((x) => isObj(x) && typeof x.id === 'string')) return bad('list rows malformed');
-      if (page === 1 && i.total_count === 0 && res.length === 0 && i.total_pages <= 1 && i.page === 1) return { result: [] };
+      if (page === 1 && i.total_count === 0 && res.length === 0 && i.total_pages <= 1 && i.page === 1 && i.per_page === PER) return { result: [] };
       first ??= i;
       const want = page < first.total_pages ? PER : first.total_count - PER * (first.total_pages - 1);
       if (i.page !== page || i.per_page !== PER || i.total_pages !== first.total_pages || i.total_count !== first.total_count
@@ -102,7 +102,21 @@ export function classify({ role, phase, status, location, body, appDigests = new
 
 // Unauthenticated probes, no cookie, no redirect followed. record (optional): the trusted publisher record
 // { app, version, files: { path: { sha256, size } } } -- its digests recognise app bytes; its paths are the real assets.
-export async function probe({ fetch: f = fetch, hosts, phase, complete, record }) {
+// A body read with a size bound and a deadline; null when it is too big or does not finish (never its contents).
+async function bounded(f, url, ms) {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), ms);
+  const late = new Promise((ok) => ac.signal.addEventListener('abort', () => ok(null)));
+  try {
+    return await Promise.race([late, (async () => {
+      const r = await f(url, { redirect: 'manual', signal: ac.signal }), parts = [];
+      let n = 0;
+      for await (const c of r.body || []) { n += c.length; if (n > MAX_BODY) { ac.abort(); return null; } parts.push(c); }
+      return { status: r.status, location: r.headers.get('location'), body: Buffer.concat(parts) };
+    })()]);
+  } finally { clearTimeout(timer); }
+}
+
+export async function probe({ fetch: f = fetch, hosts, phase, complete, record, timeoutMs = 10000 }) {
   const appDigests = new Set(Object.values(record?.files || {}).map((x) => x.sha256)), bodies = [];
   const real = record ? Object.keys(record.files).map((p) => `/a/${record.app}/v/${record.version}/${p}`) : [];
   async function run(name, paths) {
@@ -114,9 +128,8 @@ export async function probe({ fetch: f = fetch, hosts, phase, complete, record }
     for (const [h, p] of plan) {
       let c = 'unknown';
       try {
-        const r = await f(`https://${h.host}${p}`, { redirect: 'manual' }), body = Buffer.from(await r.arrayBuffer());
-        c = classify({ role: h.role, phase, status: r.status, location: r.headers.get('location'), body, appDigests });
-        if (c !== 'app') bodies.push(body.toString());
+        const r = await bounded(f, `https://${h.host}${p}`, timeoutMs);
+        if (r) { c = classify({ role: h.role, phase, ...r, appDigests }); bodies.push(r.body.toString()); }
       } catch { /* no answer: unknown */ }
       seen[c]++;
     }
@@ -200,14 +213,14 @@ export const loadWords = (f = new URL('./error-words.txt', import.meta.url)) =>
 
 // The whole Cloudflare half. env: CF_DISCOVERY_TOKEN, CF_ACCOUNT_ID, GATE_WORKER_NAME, DASHBOARD_WORKER_NAME, SHARE_PHASE
 // (read per call by the caller; where they are kept is not this file's business). tunnel(): { launchers, others, read }.
-export async function checkCloudflare({ fetch: f = fetch, env, words, tunnel, release = {} }) {
+export async function checkCloudflare({ fetch: f = fetch, env, words, tunnel, release = {}, timeoutMs }) {
   const { CF_DISCOVERY_TOKEN: token, CF_ACCOUNT_ID: account, GATE_WORKER_NAME: gate, DASHBOARD_WORKER_NAME: dashboard, SHARE_PHASE: phase } = env;
   const secrets = [token, account, gate, dashboard].filter(Boolean);
   if (!token || !/^[0-9a-f]{32}$/.test(account || '') || !gate || !dashboard || gate === dashboard || !['inert', 'live'].includes(phase)) {
     return { rows: [row('Cloudflare half', 'not-run', 'discovery key, account, Worker names or phase not given')], secrets };
   }
   const d = await discover({ fetch: f, token, account, names: { gate, dashboard }, phase });
-  const p = await probe({ fetch: f, hosts: d.hosts, phase, complete: d.complete, record: release.record });
+  const p = await probe({ fetch: f, hosts: d.hosts, phase, complete: d.complete, record: release.record, timeoutMs });
   const needles = [...d.hosts.map((h) => h.host), ...(d.sub ? [`${d.sub}.workers.dev`] : [])];
   let t;
   try { t = tunnelCheck({ ...tunnel(), needles }); } catch { t = row('tunnel configs (M8)', 'not-run', 'the tunnel inventory could not be collected'); }

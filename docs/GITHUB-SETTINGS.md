@@ -175,14 +175,14 @@ the link (FROM MEMORY: the app does not show every merge option the web page doe
 1. **Never tap Update branch.** If the page says the branch is out of date, tell the agent and wait.
 2. **Files changed** (read the final version) -> **Approve** -> **Merge pull request** -> **Create a merge commit**.
    Note the short id in "benculbert merged commit `<id>` into main".
+2a. **A tool-only change (the agent's message says so, for example the checker): reject its run, and you are done.**
+   **Actions** -> the new `deploy` run -> **Review deployments** -> tick `share-production` -> **Reject**. Skip steps
+   3-4. Why: nothing in the service changed, so nothing is deployed (until sitting 2 such a run fails closed anyway).
+   Any other change: go on to step 3.
 3. **Wait for the independent check's comment** on the pull request (2 to 5 minutes). It must say **PASS** and
    carry a run link. If it says FAIL, or never comes, approve nothing and tell the agent.
 4. Open the run from that link; check it shows the same short id as step 2 -> **Review deployments** -> **Approve
    and deploy**. Approve no other run. The job's own approval gate refuses anything you did not approve and merge.
-5. **A tool-only change: reject its run instead.** When the agent says the merged change is a tool (for example the
-   checker), not the service, steps 3-4 do not apply: **Actions** -> the new `deploy` run -> **Review deployments** ->
-   tick `share-production` -> **Reject**. Why: nothing in the service changed, so nothing should be deployed; until
-   sitting 2 such a run fails closed anyway (the Cloudflare ids are not set).
 
 **When the workflow changes** (two pull requests, about 10 minutes): first the agent's pull request with the new
 reviewed copy (steps 1-2 above; approve no run for it), then your workflow-only pull request (Visit 2b steps 22-23),

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { checkCloudflare, classify, compareDigests, errorScan, loadWords, MAX_PROBES, parseShow, render, tunnelCheck } from '../scripts/check/cloudflare.mjs';
 import { redact } from '../scripts/check/github.mjs';
+import { collectLaunchers } from '../scripts/check-share.mjs';
 import { DENY_TEXT } from '../src/gate-auth.mjs';
 
 const KEY = ['cfk', 'FAKE'.repeat(8)].join('_'), ACCOUNT = 'ab'.repeat(16), SUB = 'plantedsub';
@@ -30,7 +31,7 @@ function fake(s, { raw = {}, hosts = {}, seen = [] } = {}) {
     if (u.hostname !== 'api.cloudflare.com') {
       seen.push(u.hostname);
       const h = hosts[u.hostname.includes(NAMES.dashboard) ? 'dash' : 'gate'];
-      const [status, body, location] = h ? h(u.pathname) : u.hostname.includes(NAMES.dashboard) ? [302, '', ACCESS] : gateAnswer(s.phase);
+      const [status, b, location] = h ? h(u.pathname) : u.hostname.includes(NAMES.dashboard) ? [302, '', ACCESS] : gateAnswer(s.phase), body = typeof b === 'function' ? b() : b;
       return new Response(status === 302 && !body ? null : body, { status, headers: location ? { location } : {} });
     }
     assert.equal(opts.headers.authorization, `Bearer ${KEY}`);
@@ -125,6 +126,7 @@ test('pagination: only a consistent, complete list passes', async () => {
   const s = state('live'); s.zones = many;
   assert.equal((await run(s)).st('zones and routes'), 'fail'); // read whole, then refused: zones present
   assert.equal((await run(state('live'), { raw: { zones: () => page([], { page: 1, per_page: 50, total_count: 0, total_pages: 0 })() } })).st('zones and routes'), 'pass');
+  for (const per of [0, 20]) assert.equal((await run(state('live'), { raw: { zones: () => page([], { page: 1, per_page: per, total_count: 0, total_pages: 1 })() } })).st('zones and routes'), 'unreadable');
 });
 
 test('probes: app bytes fail and are urgent; anything unrecognised is unreadable; status alone never passes', async () => {
@@ -141,6 +143,11 @@ test('probes: app bytes fail and are urgent; anything unrecognised is unreadable
     assert.equal(x.st('probes, sample paths'), 'fail'); assert.ok(x.r.urgent.includes('probes, sample paths'));
   }
   assert.equal((await run(state('live'), { raw: { domains: J({}, 403) } })).st('probes, sample paths'), 'not-run'); // clean answers, incomplete discovery
+  const big = Buffer.alloc(300000, 97), stall = () => new ReadableStream({ start(c) { c.enqueue(new Uint8Array([97])); } });
+  assert.equal((await run(state('live'), at([200, big]))).st('probes, sample paths'), 'unreadable'); // too big: not read, not classified
+  assert.equal((await run(state('live'), at([404, stall]), { timeoutMs: 20 })).st('probes, sample paths'), 'unreadable');
+  const leak = await run(state('live'), at([200, 'Ask the admin to check the 1Password vault']));
+  assert.equal(leak.st('probes, sample paths'), 'fail'); assert.equal(leak.st('public error text (part of M10)'), 'fail');
   assert.equal(classify({ role: 'gate', phase: 'live', status: 403, location: null, body: Buffer.from(DENY_TEXT) }), 'ok');
 });
 
@@ -184,6 +191,21 @@ test('tunnel configs: only a fully resolved inventory passes', () => {
   assert.equal(t([L], { read: () => { throw new Error('ENOENT'); } }), 'unreadable');
   assert.equal(t([L], { others: "another user's service manager is not inspected" }), 'not-run');
   assert.equal(t([]), 'not-run'); assert.equal(t([L], { needles: [] }), 'not-run');
+});
+
+test('collector: a running tunnel counts only when it equals its inspected unit; any unread part leaves it unproven', () => {
+  const EX = '/usr/bin/cloudflared tunnel --config /x/a.yml run', ok = { status: 0, stdout: 't.service x\n' };
+  const show = { status: 0, stdout: `Id=t.service\nExecStart={ path=/usr/bin/cloudflared ; argv[]=${EX} ; ignore_errors=no ; }\nFragmentPath=/u/t.service\n` };
+  const files = (argv, extra = {}) => ({ '/proc/7/cmdline': argv.split(' ').join('\0'), '/proc/7/status': 'Uid:\t1000\t1000', '/proc/7/cgroup': '0::/system.slice/t.service\n', '/u/t.service': '[Unit]', ...extra });
+  const c = (fs, o = {}) => collectLaunchers({ self: 1000, user: 'me', read: (p) => { if (fs[p] instanceof Error) throw fs[p]; if (!(p in fs)) throw Object.assign(new Error(), { code: 'ENOENT' }); return fs[p]; },
+    list: (d) => { if (o[d]) throw o[d]; return d === '/proc' ? ['7', '8'] : []; }, sc: (scope, cmd) => (o.fail === cmd ? { status: 1, stdout: '' } : cmd === 'show' ? show : ok) });
+  const n = (x) => x.launchers.filter((l) => l.exe === 'unresolved').length;
+  assert.deepEqual([n(c(files(EX))), c(files(EX)).others, c(files(EX)).launchers.length], [0, null, 3]); // unit in both fake managers + the process; pid 8 vanished
+  assert.equal(n(c(files('/usr/bin/cloudflared tunnel --config /y/b.yml run'))), 1); // running config differs from the unit
+  assert.equal(n(c(files(EX, { '/proc/7/cgroup': '0::/user.slice/other.service' }))), 1); // not in an inspected unit
+  const EACCES = Object.assign(new Error(), { code: 'EACCES' });
+  for (const x of [c(files(EX), { fail: 'list-unit-files' }), c(files(EX), { fail: 'show' }), c(files(EX), { '/var/lib/systemd/linger': EACCES }),
+    c(files(EX, { '/proc/8/cmdline': EACCES })), c(files(EX), { '/proc': EACCES })]) assert.ok(x.others);
 });
 
 test('systemctl show: the merged ExecStart (a drop-in over a vendor unit) is what is resolved', () => {

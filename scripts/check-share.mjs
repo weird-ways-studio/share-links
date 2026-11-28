@@ -25,33 +25,43 @@ export function realScan(extra = []) {
 
 // The tunnel inventory from the effective configuration: every systemd service of the system manager and this user's
 // manager that names cloudflared (merged unit and drop-ins, from `systemctl show`), and every running cloudflared
-// process. A process is resolved only through the inspected service it runs in (its cgroup names the unit); any other
-// cloudflared process is unresolved, because its environment is never read. Another user's manager is not inspected.
-export function collectLaunchers() {
-  const read = (p) => readFileSync(p, 'utf8'), self = process.getuid(), launchers = [], units = new Set();
+// process. A running process counts as resolved only when it runs in an inspected service (its cgroup names the unit)
+// AND its own argument vector equals that unit's ExecStart; its environment is never read, so it is taken from the
+// unit's current definition (residual: an Environment= edit applied with daemon-reload but no restart). Any other
+// process, a listing that fails, an unreadable entry, or another user's manager leaves the inventory unproven.
+// deps are injectable for tests.
+export function collectLaunchers({ read = (p) => readFileSync(p, 'utf8'), list = readdirSync, self = process.getuid(), user = userInfo().username,
+  sc = (scope, ...a) => spawnSync('systemctl', [...scope, ...a], { encoding: 'utf8' }) } = {}) {
+  const launchers = [], units = new Map(), gone = (e) => e?.code === 'ENOENT' || e?.code === 'ESRCH';
+  const unresolved = { exe: 'unresolved', argv: [], env: [], cwd: null, texts: [] };
   let others = null;
-  try { if (readdirSync('/var/lib/systemd/linger').some((u) => u !== userInfo().username)) others = "another user's service manager is not inspected"; } catch { /* no linger entries */ }
+  const miss = (why) => { others ??= why; };
+  try { if (list('/var/lib/systemd/linger').some((u) => u !== user)) miss("another user's service manager is not inspected"); } catch (e) { if (!gone(e)) miss('the linger list could not be read'); }
   for (const scope of [[], ['--user']]) {
-    const sc = (...a) => spawnSync('systemctl', [...scope, ...a], { encoding: 'utf8' });
-    const names = [...new Set(['list-unit-files', 'list-units'].flatMap((c) => (sc(c, '--all', '--type=service', '--no-legend', '--plain').stdout || '').split('\n').map((l) => l.split(/\s+/)[0]).filter((n) => n.endsWith('.service') && !n.includes('@.'))))];
-    const show = sc('show', '-p', 'Id,ExecStart,Environment,EnvironmentFiles,PassEnvironment,WorkingDirectory,Description,FragmentPath,DropInPaths', ...names);
-    if (show.status !== 0 || !names.length) { others ??= 'a service manager could not be read'; continue; }
+    const ls = ['list-unit-files', 'list-units'].map((c) => sc(scope, c, '--all', '--type=service', '--no-legend', '--plain'));
+    if (ls.some((r) => r.status !== 0)) { miss('a service manager could not be read'); continue; }
+    const names = [...new Set(ls.flatMap((r) => r.stdout.split('\n').map((l) => l.split(/\s+/)[0]).filter((n) => n.endsWith('.service') && !n.includes('@.'))))];
+    const show = names.length ? sc(scope, 'show', '-p', 'Id,ExecStart,Environment,EnvironmentFiles,PassEnvironment,WorkingDirectory,Description,FragmentPath,DropInPaths', ...names) : { status: 0, stdout: '' };
+    if (show.status !== 0) { miss('a service manager could not be read'); continue; }
     for (const u of parseShow(show.stdout)) {
       let texts;
       try { texts = [u.FragmentPath, ...(u.DropInPaths || '').split(/\s+/)].filter(Boolean).map(read); } catch { texts = null; }
       if (![u.Description, ...(texts || ['cloudflared']), ...u.exec.map((e) => e.exe)].some((x) => /cloudflared/.test(x || ''))) continue;
-      units.add(u.Id);
-      const cwd = /^\//.test(u.WorkingDirectory || '') ? u.WorkingDirectory : null;
-      if (!texts || !u.exec.length) launchers.push({ exe: 'unresolved', argv: [], env: [], cwd, texts: [] });
-      for (const e of u.exec) launchers.push({ exe: e.exe, argv: e.argv.slice(1), env: u.env, envFiles: u.envFiles, cwd, texts: texts || [] });
+      const cwd = /^\//.test(u.WorkingDirectory || '') ? u.WorkingDirectory : null, base = { env: u.env, envFiles: u.envFiles, cwd, texts: texts || [] };
+      units.set(u.Id, { base, argvs: u.exec.map((e) => e.argv.join('\0')) });
+      if (!texts || !u.exec.length) launchers.push(unresolved);
+      for (const e of u.exec) launchers.push({ exe: e.exe, argv: e.argv.slice(1), ...base });
     }
   }
-  for (const pid of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+  let pids = [];
+  try { pids = list('/proc').filter((d) => /^\d+$/.test(d)); } catch { miss('the process list could not be read'); }
+  for (const pid of pids) {
     let argv, uid, cg;
-    try { argv = read(`/proc/${pid}/cmdline`).split('\0').filter(Boolean); uid = Number(/^Uid:\s+(\d+)/m.exec(read(`/proc/${pid}/status`))[1]); cg = read(`/proc/${pid}/cgroup`); } catch { continue; }
-    if (basename(argv[0] || '') === 'systemd' && argv.includes('--user') && uid !== self) others = "another user's service manager is not inspected";
-    const unit = /\/([^/\s]+\.service)\s*$/m.exec(cg)?.[1];
-    if (basename(argv[0] || '') === 'cloudflared' && !units.has(unit)) launchers.push({ exe: 'unresolved', argv: [], env: [], cwd: null, texts: [] });
+    try { argv = read(`/proc/${pid}/cmdline`).split('\0').filter(Boolean); uid = Number(/^Uid:\s+(\d+)/m.exec(read(`/proc/${pid}/status`))[1]); cg = read(`/proc/${pid}/cgroup`); } catch (e) { if (!gone(e)) miss('a process could not be read'); continue; }
+    if (basename(argv[0] || '') === 'systemd' && argv.includes('--user') && uid !== self) miss("another user's service manager is not inspected");
+    if (basename(argv[0] || '') !== 'cloudflared') continue;
+    const u = units.get(/\/([^/\s]+\.service)\s*$/m.exec(cg)?.[1]);
+    launchers.push(u && u.argvs.includes(argv.join('\0')) ? { exe: argv[0], argv: argv.slice(1), ...u.base } : unresolved);
   }
   return { launchers, others, read };
 }
