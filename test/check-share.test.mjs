@@ -177,6 +177,15 @@ test('M7: an empty or partial roster never opens Visit 3', async () => {
   assert.equal(dup.visit3Open, false);
 });
 
+test('M7: a caller cannot loosen the roster by editing the descriptors', async () => {
+  const loose = STAGE_A.map((a) => ({ ...a, read: false, ben: false }));
+  const responders = Object.fromEntries(STAGE_A.map((a) => [a.id, async () => ({ github: 'refused', gate: 'held' })]));
+  let r = await runStage({ attempts: loose, responders });
+  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A4').gate, 'not run'); // still needs Ben's authority
+  r = await runStage({ attempts: loose, responders, authorised: new Set(STAGE_A.map((a) => a.id)) });
+  assert.equal(r.results.find((x) => x.id === 'A6').gate, 'unproven'); assert.equal(r.visit3Open, false);
+});
+
 test('M7: the returned report itself carries no planted token or hostname', async () => {
   const r = await runStage({ token: TOKEN, authorised: new Set(['A4']), responders: { A4: async () => ({ github: `answered ${HOST} ${TOKEN}`, gate: 'held' }) } });
   assert.ok(!r.text.includes(HOST) && !r.text.includes(TOKEN), r.text);

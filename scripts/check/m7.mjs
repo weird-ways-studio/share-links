@@ -22,7 +22,9 @@ const never = (ms) => new Promise((ok) => setTimeout(() => ok({ hung: true }), m
 // responders: { id: async () => ({ github: 'accepted' | 'refused' | <status text>, gate: 'held' | 'not-held' }) }
 export async function runStage({ attempts = STAGE_A, responders = {}, authorised = new Set(), timeoutMs = 10000, token }) {
   const results = [];
-  for (const a of attempts) {
+  for (let a of attempts) {
+    // The roster's authorisation and read requirements come from STAGE_A, never from the caller's descriptor.
+    const c = STAGE_A.find((x) => x.id === a.id) || { ben: true }; a = { ...c, id: a.id, label: c.label || a.label };
     const rec = { id: a.id, label: a.label };
     if (a.ben && !authorised.has(a.id)) Object.assign(rec, { github: 'not run', gate: 'not run', why: "needs Ben's authority (policy.autonomy-boundary)" });
     else if (!responders[a.id]) Object.assign(rec, { github: 'not run', gate: 'not run', why: 'no responder supplied' });

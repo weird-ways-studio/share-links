@@ -89,7 +89,7 @@ export function reader({ fetch: f = fetch, token, repo = REPO }) {
       const [live, staged] = [await read('contents/.github/workflows/deploy.yml?ref=main', true), await read('contents/deploy/workflow/deploy.yml?ref=main', true)];
       if (live.kind === 'unreadable' || staged.kind === 'unreadable') return unread('live workflow', live.kind === 'unreadable' ? live : staged);
       const ok = live.kind === 'ok' && staged.kind === 'ok' && live.bytes.equals(staged.bytes);
-      return res('live workflow', ok ? 'pass' : 'fail', ok ? 'byte-identical to deploy/workflow/deploy.yml on main (equality of the two files, not a pinned review)' : 'differs from, or missing next to, the reviewed copy');
+      return res('live workflow', ok ? 'pass' : 'fail', ok ? 'byte-identical to deploy/workflow/deploy.yml on main (equality of the two files, not a pinned review)' : 'differs from, or missing next to, deploy/workflow/deploy.yml');
     },
     // empty | non-empty | unreadable: a refused read (the agents' token gets 403) is never "empty" (plan 2.5.9).
     async deployKeys() {
