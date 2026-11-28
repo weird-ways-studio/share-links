@@ -27,7 +27,8 @@ export function realScan(extra = []) {
 // manager that names cloudflared (merged unit and drop-ins, from `systemctl show`), and every running cloudflared
 // process. A running process's environment is never read and cannot be established from current unit files (a drop-in
 // removed after start leaves no trace), so a running tunnel can never pass: its own named config, and the unit it is
-// the MainPID of, are still scanned so a share hostname is found, and the row is otherwise not-run. A failed listing, an
+// the MainPID of, are still scanned so a share hostname is found, and the row is otherwise not-run. The same holds for
+// stopped services, whose service manager's environment is not read. A failed listing, an
 // unreadable entry or another user's manager also leaves the inventory unproven. deps are injectable for tests.
 export function collectLaunchers({ read = (p) => readFileSync(p, 'utf8'), list = readdirSync, self = process.getuid(), user = userInfo().username,
   sc = (scope, ...a) => spawnSync('systemctl', [...scope, ...a], { encoding: 'utf8' }) } = {}) {
@@ -61,6 +62,8 @@ export function collectLaunchers({ read = (p) => readFileSync(p, 'utf8'), list =
     const u = mains.get(pid);
     launchers.push({ exe: argv[0], argv: argv.slice(1), envFiles: false, cwd: u?.cwd ?? null, texts: u?.texts ?? [], env: null });
   }
+  // The manager's own environment (DefaultEnvironment, set-environment) reaches every launcher and is not read either.
+  if (launchers.length) miss("a tunnel's process and service-manager environment are not read here");
   return { launchers, others, read };
 }
 

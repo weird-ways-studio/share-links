@@ -206,12 +206,14 @@ test('collector: a running tunnel never passes (its environment is not read), bu
     list: (d) => { if (o[d]) throw o[d]; if (d === '/proc') return ['7', '8']; throw Object.assign(new Error(), { code: 'ENOENT' }); },
     sc: (scope, ...a) => (o.fail === a[0] ? { status: 1, stdout: '' } : a[0] === 'show' ? { status: 0, stdout: scope.length ? '' : unit } : ok) });
   const x = c(files()), needles = [`x.${SUB}.workers.dev`];
-  assert.deepEqual([x.others, x.launchers.length, x.launchers[1].env], [null, 2, null]); // the unit + the running process; pid 8 vanished
+  assert.deepEqual([!!x.others, x.launchers.length, x.launchers[1].env], [true, 2, null]); // the unit + the running process; pid 8 vanished
   assert.equal(tunnelCheck({ ...x, needles }).state, 'not-run'); // a removed drop-in could have set a token: never a pass
   assert.equal(tunnelCheck({ ...c(files({ '/x/a.yml': `- hostname: ${needles[0]}` })), needles }).state, 'fail'); // found all the same
   const EACCES = Object.assign(new Error(), { code: 'EACCES' });
   for (const y of [c(files(), { fail: 'list-unit-files' }), c(files(), { fail: 'show' }), c(files(), { '/var/lib/systemd/linger': EACCES }),
     c(files({ '/proc/8/cmdline': EACCES })), c(files(), { '/proc': EACCES })]) assert.ok(y.others);
+  const stopped = c({ '/u/t.service': '[Unit]', '/x/a.yml': 'ingress: []' }, { '/proc': undefined }); // no process: the manager's environment is still unread
+  assert.equal(tunnelCheck({ ...stopped, needles }).state, 'not-run');
 });
 
 test('systemctl show: the merged ExecStart (a drop-in over a vendor unit) is what is resolved', () => {
