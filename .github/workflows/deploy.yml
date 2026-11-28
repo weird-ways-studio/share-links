@@ -1,0 +1,85 @@
+{
+  "name": "deploy",
+  "on": {
+    "push": {
+      "branches": [
+        "main"
+      ]
+    }
+  },
+  "permissions": {},
+  "concurrency": {
+    "group": "share-production",
+    "cancel-in-progress": false
+  },
+  "jobs": {
+    "deploy": {
+      "runs-on": "ubuntu-24.04",
+      "environment": "share-production",
+      "permissions": {
+        "contents": "read"
+      },
+      "timeout-minutes": 15,
+      "steps": [
+        {
+          "name": "Check out only the deploy file set of the pushed commit (actions/checkout v4.2.2)",
+          "uses": "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "with": {
+            "ref": "${{ github.sha }}",
+            "persist-credentials": false,
+            "fetch-depth": 1,
+            "sparse-checkout": "/package.json\n/package-lock.json\n/src/*.mjs\n/.github/workflows/deploy.yml\n/deploy/workflow/deploy.yml\n",
+            "sparse-checkout-cone-mode": false
+          }
+        },
+        {
+          "name": "Refuse anything but the tip of main, the deploy file set and the reviewed workflow",
+          "shell": "bash",
+          "run": "set -euo pipefail\ntest \"$GITHUB_REF\" = refs/heads/main\ntest \"$(git rev-parse HEAD)\" = \"$GITHUB_SHA\"\ntip=\"$(git ls-remote \"https://github.com/${GITHUB_REPOSITORY}.git\" refs/heads/main | cut -f1)\"\ntest \"$tip\" = \"$GITHUB_SHA\" || { echo \"this commit is no longer the tip of main\"; exit 1; }\ntest -z \"$(find . -path ./.git -prune -o -type l -print)\" || { echo \"a symbolic link was checked out\"; exit 1; }\ntest -z \"$(find . -path ./.git -prune -o ! -type d -print | grep -Ev '^\\./(package\\.json|package-lock\\.json|src/[A-Za-z0-9_-]+\\.mjs|\\.github/workflows/deploy\\.yml|deploy/workflow/deploy\\.yml)$' || true)\" || { echo \"a file outside the deploy set was checked out\"; exit 1; }\ncmp -s .github/workflows/deploy.yml deploy/workflow/deploy.yml || { echo \"this workflow differs from the reviewed copy deploy/workflow/deploy.yml\"; exit 1; }"
+        },
+        {
+          "name": "Refuse any dependency tree but the reviewed one (package.json and lockfile pinned here)",
+          "shell": "bash",
+          "run": "set -euo pipefail\nprintf '%s  %s\\n' b1b1ef9a3475973113dee882e44b8c3bfd1753cb9fc63a0f607ad141b1c5ef64 package.json c21df33860abdf378f218cbc71a027dd8578649a1370a56d27228606597fe3ab package-lock.json | sha256sum --check --strict --quiet"
+        },
+        {
+          "name": "Node 22.23.4 (actions/setup-node v4.4.0)",
+          "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+          "with": {
+            "node-version": "22.23.4"
+          }
+        },
+        {
+          "name": "Install the locked dependencies without install scripts",
+          "shell": "bash",
+          "run": "npm ci --ignore-scripts --no-audit --no-fund"
+        },
+        {
+          "name": "Write the inert Wrangler configs here (ids from environment variables, never committed)",
+          "shell": "bash",
+          "env": {
+            "CF_ACCOUNT_ID": "${{ vars.CF_ACCOUNT_ID }}",
+            "GATE_WORKER_NAME": "${{ vars.GATE_WORKER_NAME }}",
+            "DASHBOARD_WORKER_NAME": "${{ vars.DASHBOARD_WORKER_NAME }}"
+          },
+          "run": "set -euo pipefail\n[[ \"$CF_ACCOUNT_ID\" =~ ^[0-9a-f]{32}$ ]] || { echo \"CF_ACCOUNT_ID is not set or malformed\"; exit 1; }\n[[ \"$GATE_WORKER_NAME\" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || { echo \"GATE_WORKER_NAME is not set or malformed\"; exit 1; }\n[[ \"$DASHBOARD_WORKER_NAME\" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || { echo \"DASHBOARD_WORKER_NAME is not set or malformed\"; exit 1; }\ntest \"$GATE_WORKER_NAME\" != \"$DASHBOARD_WORKER_NAME\" || { echo \"the two Workers must have different names\"; exit 1; }\nmkdir -p deploy/out\ninert='{name: $name, main: \"../../src/inert.mjs\", account_id: $account, compatibility_date: \"2026-11-01\", workers_dev: true, preview_urls: false, observability: {enabled: false}, logpush: false}'\njq -n --arg name \"$GATE_WORKER_NAME\" --arg account \"$CF_ACCOUNT_ID\" \"$inert\" > deploy/out/gate.json\njq -n --arg name \"$DASHBOARD_WORKER_NAME\" --arg account \"$CF_ACCOUNT_ID\" \"$inert\" > deploy/out/dashboard.json"
+        },
+        {
+          "name": "Refuse a commit that is no longer the tip of main",
+          "shell": "bash",
+          "run": "set -euo pipefail\ntip=\"$(git ls-remote \"https://github.com/${GITHUB_REPOSITORY}.git\" refs/heads/main | cut -f1)\"\ntest \"$tip\" = \"$GITHUB_SHA\" || { echo \"this commit is no longer the tip of main\"; exit 1; }"
+        },
+        {
+          "name": "Deploy both Workers (the only step that holds the token)",
+          "shell": "bash",
+          "env": {
+            "CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}",
+            "WRANGLER_LOG": "warn",
+            "WRANGLER_SEND_METRICS": "false"
+          },
+          "run": "set -euo pipefail\ntest -n \"$CLOUDFLARE_API_TOKEN\" || { echo \"deploy token not set\"; exit 1; }\nfor w in gate dashboard; do\n  npx --no-install wrangler deploy --config \"deploy/out/$w.json\" --tag \"$GITHUB_SHA\" --message \"commit $GITHUB_SHA\"\ndone"
+        }
+      ]
+    }
+  }
+}

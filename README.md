@@ -4,8 +4,9 @@ The studio share-links service: labelled, expiring per-friend links to eligible 
 one Ben-only dashboard. A gate Worker on Cloudflare checks every friend request against a link registry; a dashboard
 Worker (behind Cloudflare Access and Ben's passkey) makes and revokes links.
 
-**Private and local until card C2** (Brain task ed1f8b0e), which creates the GitHub repository through a front-desk
-card. Nothing here is deployed.
+Deployed only by the GitHub workflow Ben commits (card C2, Brain task ed1f8b0e): a push to `main` (which only a
+pull request approved by benculbert can make; Ben merges) runs one job that waits for benculbert's approval on the
+`share-production` environment. The first deployments are inert (fixed 404, no bindings). Nothing is deployed yet.
 
 Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.md` v4 (a3de040).
 
@@ -28,10 +29,26 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
   `test/hostile/REPORT.md`): `npm test` (Node's built-in runner, no dependencies). The browser fixture needs
   Playwright (found via `PLAYWRIGHT_CORE`, an installed `playwright-core`, or the Python Playwright driver), `gcc`
   and `openssl`; it fails without them. `SKIP_BROWSER=1` skips it for development only and leaves it unproven.
+- `.github/CODEOWNERS`, `deploy/workflow/deploy.yml` (the reviewed workflow, JSON-form YAML), and
+  `.github/workflows/deploy.yml` (the same bytes, committed by Ben only) -- card C2: the deploy boundary
+  (DESIGN-deploy-boundary.md). The deploy job runs no repository code: it checks out only the package files, `src/`
+  and the two workflow copies, pins the package files by hash, and writes the inert Wrangler configs itself.
+  `scripts/check-workflow.mjs` is the c-box regression check; `scripts/verify-merge.mjs` is the independent
+  verifier's anonymous record of each merge. GitHub settings and Ben's steps: `docs/GITHUB-SETTINGS.md`.
+- `src/inert.mjs` -- card C2: the inert Worker both Workers run until C7.
+- `scripts/history-scan.mjs` (`npm run scan-history -- refs/heads/main refs/heads/c2`) -- card C2: fails on any
+  personal identity, email, secret, denied studio identifier or id shape in everything a push of those refs
+  publishes. Deny list: studio-os `hooks/public-repo-deny/share-links.txt` (private). Commits GitHub itself makes
+  for benculbert (web edits, web merges) are listed as `EXPECTED`, not failed, only with his exact no-reply address,
+  committer `GitHub`, and GitHub's GraphQL `isValid` and `wasSignedByGitHub` both true for that commit id (read
+  with `gh`; unreadable means FAIL); their content is still scanned (plan ac2d3da0 v5 2.5.8).
 - `scripts/bench-digest.mjs` (`npm run bench`) -- local CPU cost of the digest check (not Workers evidence).
 
 ## Rules for this repo
 
 - No live identifiers: no hostnames, account, namespace or database ids. Deploy-time values come from environment
   variables (studio rule `instruction.public-repo-no-identifiers`).
+- Every commit is authored as `weird-ways <weird.ways@proton.me>` (repo-local git config); the history scan refuses
+  any other identity.
+- Push only named refs (`git push origin main`, a branch); never `--all`, `--mirror` or `--tags`.
 - No secrets. Error pages never say where a credential is kept.

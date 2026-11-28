@@ -1,0 +1,130 @@
+// Card C2 (DESIGN-deploy-boundary.md): checks the deploy workflow's security shape. Regression evidence for the
+// c-box, never an authorization control: an agent can change this file and the workflow together. The controls that
+// hold against an agent are in the workflow Ben commits himself (agents' token cannot write .github/workflows/) and
+// in GitHub's settings.
+//
+// Two copies exist on purpose: deploy/workflow/deploy.yml is the reviewed copy agents propose (and the deploy job
+// compares itself with at run time); .github/workflows/deploy.yml is the one GitHub runs, written only by Ben. The
+// workflow is written in the JSON subset of YAML, so it is parsed exactly with JSON.parse; the file must equal its
+// canonical re-serialization (refuses duplicate keys and any non-JSON YAML). Returns the list of problems ([] = pass).
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+export const STAGING = 'deploy/workflow/deploy.yml';
+export const LIVE = '.github/workflows/deploy.yml';
+export const PINNED = {
+  'actions/checkout': '11bd71901bbe5b1630ceea73d27597364c9af683', // v4.2.2
+  'actions/setup-node': '49933ea5288caeca8642d1e84afbd3f7d6820020', // v4.4.0
+};
+export const DEPLOY_SET = ['/package.json', '/package-lock.json', '/src/*.mjs', `/${LIVE}`, `/${STAGING}`];
+export const VARS = ['CF_ACCOUNT_ID', 'GATE_WORKER_NAME', 'DASHBOARD_WORKER_NAME'];
+const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'configs', 'tip', 'deploy'];
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
+const STEP_KEYS = ['name', 'uses', 'with', 'run', 'env', 'shell'];
+export const TIP = 'tip="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | cut -f1)"';
+export const TIPTEST = 'test "$tip" = "$GITHUB_SHA" || { echo "this commit is no longer the tip of main"; exit 1; }';
+const has = (s, ...parts) => typeof s?.run === 'string' && parts.every((x) => s.run.split('\n').includes(x));
+
+// The steps by role, for tests that run their scripts.
+export function stepsOf(text) {
+  const st = JSON.parse(text).jobs.deploy.steps;
+  return Object.fromEntries(NAMES.map((n, i) => [n, st[i]]));
+}
+
+export function checkWorkflow(text) {
+  const p = [];
+  let wf;
+  try { wf = JSON.parse(text); } catch { return ['not JSON-form YAML']; }
+  if (text !== JSON.stringify(wf, null, 2) + '\n') p.push('not in canonical form (duplicate keys or hand formatting)');
+  if (!same(Object.keys(wf), ['name', 'on', 'permissions', 'concurrency', 'jobs'])) p.push('top-level keys changed');
+  if (!same(wf.on, { push: { branches: ['main'] } })) p.push('trigger must be push to main only');
+  if (!same(wf.permissions, {})) p.push('top-level permissions must be {}');
+  if (!same(wf.concurrency, { group: 'share-production', 'cancel-in-progress': false })) p.push('concurrency changed');
+  if (!wf.jobs || !same(Object.keys(wf.jobs), ['deploy'])) return [...p, 'jobs must be exactly one job, deploy'];
+  const job = wf.jobs.deploy;
+  if (!same(Object.keys(job), ['runs-on', 'environment', 'permissions', 'timeout-minutes', 'steps'])) p.push('job keys changed');
+  if (job['runs-on'] !== 'ubuntu-24.04') p.push('runner must be GitHub-hosted ubuntu-24.04');
+  if (job.environment !== 'share-production') p.push('job must use environment share-production');
+  if (!same(job.permissions, { contents: 'read' })) p.push('job permissions must be contents: read only');
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  if (steps.length !== NAMES.length) p.push(`expected exactly ${NAMES.length} steps`);
+  steps.forEach((s, i) => {
+    if (!keysOnly(s, STEP_KEYS)) p.push(`step ${i + 1} has keys outside ${STEP_KEYS.join(', ')}`);
+    if (s.uses !== undefined) {
+      const m = /^([\w.-]+\/[\w.-]+)@([0-9a-f]{40})$/.exec(s.uses);
+      if (!m || PINNED[m[1]] !== m[2]) p.push(`step ${i + 1} uses an action not pinned to the reviewed SHA`);
+    }
+    if (s.run !== undefined && s.shell !== 'bash') p.push(`step ${i + 1} must run in bash`);
+    if (s.with && JSON.stringify(s.with).includes('cache')) p.push(`step ${i + 1} uses a cache`);
+  });
+  const [checkout, refuse, pins, node, install, configs, tip, deploy] = steps;
+  if (checkout?.uses?.split('@')[0] !== 'actions/checkout' || !same(checkout.with, { ref: '${{ github.sha }}',
+    'persist-credentials': false, 'fetch-depth': 1, 'sparse-checkout': DEPLOY_SET.join('\n') + '\n', 'sparse-checkout-cone-mode': false }))
+    p.push('step 1 must check out exactly github.sha, only the deploy file set, without persisted credentials');
+  if (!has(refuse, 'set -euo pipefail', 'test "$GITHUB_REF" = refs/heads/main', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', TIP, TIPTEST)
+    || !refuse.run.includes('-type l -print') || !refuse.run.includes('a file outside the deploy set')
+    || !refuse.run.includes(`cmp -s ${LIVE} ${STAGING} ||`))
+    p.push('step 2 must refuse another ref, a commit that is not the tip, links, files outside the deploy set and a differing workflow');
+  if (!pins?.run?.includes('sha256sum --check --strict') || !/ package\.json /.test(pins.run) || !/ package-lock\.json /.test(pins.run))
+    p.push('step 3 must pin package.json and package-lock.json by sha256');
+  if (node?.uses?.split('@')[0] !== 'actions/setup-node' || !same(node.with, { 'node-version': '22.23.4' })) p.push('step 4 must be setup-node 22.23.4 only');
+  if (install?.run !== 'npm ci --ignore-scripts --no-audit --no-fund') p.push('step 5 must be npm ci --ignore-scripts');
+  if (!same(configs?.env, Object.fromEntries(VARS.map((v) => [v, `\${{ vars.${v} }}`]))) || !configs.run.includes('jq -n'))
+    p.push('step 6 must map exactly the three inert inputs from vars and write the configs with jq');
+  if (!has(tip, 'set -euo pipefail', TIP, TIPTEST))
+    p.push('step 7 must be the tip-of-main check');
+  if (!same(Object.keys(deploy?.env || {}), ['CLOUDFLARE_API_TOKEN', 'WRANGLER_LOG', 'WRANGLER_SEND_METRICS'])
+    || deploy.env.CLOUDFLARE_API_TOKEN !== '${{ secrets.CLOUDFLARE_API_TOKEN }}'
+    || !has(deploy, 'test -n "$CLOUDFLARE_API_TOKEN" || { echo "deploy token not set"; exit 1; }', 'for w in gate dashboard; do',
+      '  npx --no-install wrangler deploy --config "deploy/out/$w.json" --tag "$GITHUB_SHA" --message "commit $GITHUB_SHA"', 'done'))
+    p.push('step 8 must hold the token, refuse when it is empty, and deploy both Workers tagged with the SHA');
+  if ((text.match(/secrets\./g) || []).length !== 1) p.push('the secret must be named exactly once (step 8)');
+  if (/github\.token|GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('no use of the workflow token or indexed secrets');
+  if ((text.match(/vars\./g) || []).length !== VARS.length) p.push('vars may be read only by step 6');
+  const runs = steps.map((s) => s.run || '').join('\n');
+  if (/(^|[\s;&|(])(node|sh|bash|source|\.)\s+(\.\/)?(scripts|src|test|deploy)\//m.test(runs) || /\bnpm (run|test|exec|start)\b/.test(runs))
+    p.push('the job must run no repository code');
+  return p;
+}
+
+// The pins in step 3 must be the sha256 of the committed package.json and lockfile.
+export function checkPins(text, files) {
+  const run = stepsOf(text).pins?.run || '';
+  const p = [];
+  for (const f of ['package.json', 'package-lock.json']) {
+    const want = createHash('sha256').update(files[f]).digest('hex');
+    if (!new RegExp(`\\b${want} ${f.replace('.', '\\.')}\\b`).test(run)) p.push(`step 3 does not pin the committed ${f}`);
+  }
+  return p;
+}
+
+// The reviewed copy must exist and be the only workflow; the live copy, when present, must be byte-identical.
+export function checkCopies({ staging, live, workflowFiles }) {
+  const p = [];
+  if (staging === undefined) p.push(`${STAGING} is missing`);
+  if (!same(workflowFiles, []) && !same(workflowFiles, ['deploy.yml'])) p.push('.github/workflows may hold only deploy.yml');
+  if (live !== undefined && staging !== undefined && !live.equals(staging)) p.push(`${LIVE} differs from ${STAGING}`);
+  return p;
+}
+
+export function checkRepo(root) {
+  const read = (f) => (existsSync(join(root, f)) ? readFileSync(join(root, f)) : undefined);
+  const staging = read(STAGING);
+  const wfDir = join(root, '.github/workflows');
+  const workflowFiles = existsSync(wfDir) ? readdirSync(wfDir).sort() : [];
+  const p = checkCopies({ staging, live: read(LIVE), workflowFiles });
+  if (staging === undefined) return p;
+  const text = staging.toString('utf8');
+  const shape = checkWorkflow(text);
+  return [...p, ...shape, ...(shape.includes('not JSON-form YAML') ? [] : checkPins(text, { 'package.json': read('package.json'), 'package-lock.json': read('package-lock.json') }))];
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const p = checkRepo(join(dirname(fileURLToPath(import.meta.url)), '..'));
+  for (const x of p) console.error(x);
+  console.log(p.length ? `workflow check: FAIL (${p.length})` : 'workflow check: PASS');
+  process.exit(p.length ? 1 : 0);
+}
