@@ -88,14 +88,19 @@ test('passes: Ben\'s own workflow-only pull request (approved by an agent, merge
   assert.equal(r.status, 0, r.out);
 });
 
-test('passes: an earlier merge an agent made of a head Ben approved (content approved), tip merged by Ben', async () => {
-  const r = await gate([m3(), merge(2, A, { merger: AGENT })]);
-  assert.equal(r.status, 0, r.out);
+test('the first live run\'s path: Ben\'s workflow-only merge, Ben-approved gate merge, then an agent-merged Ben README change refuses with its merger', async () => {
+  const pr3 = merge(2, A, { author: BEN, merger: AGENT, reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(102) }] });
+  const gatePr = merge(3, pr3.sha), first = benWorkflow(4, gatePr.sha);
+  const r = await gate([first, gatePr, pr3]);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, new RegExp(`approval gate: ${pr3.sha} \\(pull request 2\\) was merged by weird-ways, not benculbert`));
 });
+
 
 const REFUSALS = {
   'the tip merged by the agent (PR #3 / a40b5b1)': () => [[merge(3, m2.sha, { author: BEN, merger: AGENT, reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
   'the tip merged by the agent, though Ben approved': () => [[m3({ merger: AGENT }), m2]],
+  'an earlier merge by the agent of a head Ben approved': () => [[m3(), merge(2, A, { merger: AGENT })]],
   'an earlier Ben-authored change approved and merged by the agent': () => [[m3(), merge(2, A, { author: BEN, merger: AGENT, reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(102) }] })]],
   'a Ben-authored non-workflow change merged by Ben (agent commits under Ben\'s last push)': () => [[merge(3, m2.sha, { author: BEN, reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
   'Ben approved an older commit, not the head': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(999) }] }), m2]],

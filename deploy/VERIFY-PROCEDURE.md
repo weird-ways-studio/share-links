@@ -78,7 +78,7 @@ sha256sum deploy.yml
 
 # A7 -- who approved the head (RCA 9eb56fd4): benculbert's latest decisive review, and the pull request's author
 gh api "repos/weird-ways-studio/share-links/pulls/$pr/reviews?per_page=100" \
-  --jq '[.[] | select(.user.login == "benculbert" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))] | if length > 0 then [.[-1].state, .[-1].commit_id] else ["none", "none"] end | @tsv'
+  --jq 'if length >= 100 then error("100 or more reviews: completeness unproven") else . end | [.[] | select(.user.login == "benculbert" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))] | if length > 0 then [.[-1].state, .[-1].commit_id] else ["none", "none"] end | @tsv'
 gh api "repos/weird-ways-studio/share-links/pulls/$pr" --jq '.user.login'
 base=$(g -C "$work/check.git" rev-parse --verify --end-of-options "${merge}^1")
 [[ $base =~ ^[0-9a-f]{40}$ ]] || exit 1
@@ -111,14 +111,15 @@ Codex must report a fix-now finding if any of these does not hold for `deploy.ym
    checkout did not allow.
 7. Both Wrangler configs are written by the workflow itself, from environment variables whose shapes are checked
    first, without printing them.
-8. Before the key is used, an approval gate step (the only step given the workflow token, `github.token`, read
-   only) refuses unless: `main` at `github.sha` descends from the one 40-character anchor written in the step; every
+8. After install and before the Wrangler configs are written (so it runs even with no variables set), an approval
+   gate step (the only step given the workflow token, `github.token`, read only) refuses unless: `main` at `github.sha` descends from the one 40-character anchor written in the step; every
    first-parent commit from `github.sha` back to the anchor is a two-parent merge of exactly one merged pull request
-   into `main` whose head is that merge's second parent; for each, `benculbert`'s latest decisive review (approved,
+   into `main` whose head is that merge's second parent and which `benculbert` merged; for each, `benculbert`'s
+   latest decisive review (approved,
    changes requested or dismissed) is an approval of exactly that head, or the pull request was opened and merged by
    `benculbert` and changes only `.github/workflows/deploy.yml` to the blob of `deploy/workflow/deploy.yml` at that
-   merge; and `github.sha` itself was merged by `benculbert`. Any API error, unexpected shape or too-long history
-   refuses. Then the tip check runs again immediately before the key is used.
+   merge. Any API error, unexpected shape, a pull request with 100 or more reviews, or too-long history refuses.
+   The tip check then runs again immediately before the key is used.
 9. `secrets.` appears in exactly one step, the last; that step refuses an empty key, then runs `wrangler deploy`
    for each Worker tagged with the commit id. No secret is echoed, written to a file, or passed to any other step.
 10. Nothing else: no other trigger (`pull_request_target`, `workflow_run`, `workflow_dispatch`), no other job, no
@@ -137,7 +138,7 @@ Codex must report a fix-now finding if any of these does not hold for `deploy.ym
 6. A4: the blob of `<merge>:.github/workflows/deploy.yml` equals the blob of `<head>:.github/workflows/deploy.yml`
    and equals the reviewed copy `<merge>:deploy/workflow/deploy.yml`.
 7. Your Codex review of `deploy.yml` against the criteria above returns no fix-now finding.
-8. A7: either benculbert's latest decisive review is `APPROVED` with `commit_id` equal to `<head>`; or the author
+8. A7: the reviews read is complete (fewer than 100; otherwise PASS is withheld), and either benculbert's latest decisive review is `APPROVED` with `commit_id` equal to `<head>`; or the author
    is `benculbert` and the only changed file is `.github/workflows/deploy.yml`, modified, whose blob equals the
    reviewed copy's blob from A4 (Ben's workflow-only pull request, approved by an agent and merged by Ben).
 9. A6: exactly one run whose `head_sha` equals `<merge>`, path `.github/workflows/deploy.yml`, repository

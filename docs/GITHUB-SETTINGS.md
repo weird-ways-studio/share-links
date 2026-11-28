@@ -118,13 +118,13 @@ by refusing the real one. Where you are: steps 18a-28;
 the key (Visit 3) still waits on this visit and the agent's report.
 
 18a. **A one-person team** (organization page; FROM MEMORY). Open `https://github.com/orgs/weird-ways-studio/teams` ->
-    **New team** -> name `main-mergers`, visibility **Secret** -> **Create team** -> **Members** -> **Add a member**
+    **New team** -> name `main-mergers`, visibility **Visible** (GitHub does not allow a secret team to skip a rule) -> **Create team** -> **Members** -> **Add a member**
     -> `benculbert` (only you). Then the team's **Repositories** -> **Add repository** -> `share-links` -> role
     **Write**. Why: GitHub rulesets let a team, not a single person, skip a rule; this team is just you.
 18b. **Only you can move `main`** (repository settings; FROM MEMORY). Settings -> Rules -> Rulesets -> **New ruleset**
     -> **New branch ruleset**. Name `main-updates`; **Active**; Target: **Include default branch**; tick only
     **Restrict updates**. Bypass list: **Add bypass** -> team `main-mergers` -> set it to **For pull requests only**.
-    **Create**. Leave the `main` ruleset as it is (its bypass list stays empty, so you still need its approvals).
+    **Create**, then reopen it and check the bypass list shows exactly that team. Leave the `main` ruleset as it is (its bypass list stays empty, so you still need its approvals).
     Why: an agent's merge is then refused by GitHub itself, whoever opened or approved the pull request.
 19. **Reject the waiting run for `a40b5b1`.** **Actions** -> the `deploy` run for commit `a40b5b1` -> **Review
     deployments** -> tick `share-production` -> **Reject**. Why: it is the agent-merged commit; it must never run.
@@ -132,8 +132,8 @@ the key (Visit 3) still waits on this visit and the agent's report.
     procedure and the checks, not the live workflow). **Never tap Update branch** on any pull request: you would become
     its last pusher and your own approval would stop counting (FROM MEMORY); if the page says the branch is out of
     date, tell the agent, who updates it. Then **Files changed** (read) -> **Review changes** -> **Approve** ->
-    **Submit review** -> wait for the agent's comment (about a minute: GitHub refuses the merge to the agent, the
-    proof of step 18b) -> **Merge pull request** -> **Create a merge commit** -> **Confirm merge**. Approve no run for
+    **Submit review** -> wait for the agent's comment (about a minute: it reads the new rule as GitHub reports it to
+    the agent) -> **Merge pull request** -> **Create a merge commit** -> **Confirm merge**. Approve no run for
     it (it would refuse anyway: the live workflow differs from the reviewed copy until step 23).
 21. **Open a one-line test pull request**, as Visit 2 step 15 (README on `main` -> pencil -> add a space at the end
     of the last line -> **Create a new branch for this commit and start a pull request** -> **Create pull request**).
@@ -144,8 +144,7 @@ the key (Visit 3) still waits on this visit and the agent's report.
     -> **Commit changes...** -> **Create a new branch for this commit and start a pull request** -> **Propose
     changes** -> **Create pull request**. Do not try to approve it (GitHub never lets an author approve their own).
 23. **Wait for the agent's comment** (about 2 minutes): your pull request changes only that one file, byte-identical
-    to the reviewed copy on `main`, the agent has approved it, and GitHub refuses the merge to the agent (first time
-    only). Then **Merge pull request** -> **Create a merge
+    to the reviewed copy on `main`, and the agent has approved it. Then **Merge pull request** -> **Create a merge
     commit** -> **Confirm merge**. Note the short id.
 24. **Approve its run** (same short id) -> **Review deployments** -> **Approve and deploy**. Expected: it stops at
     "approval gate: a40b5b1... (pull request 3) was merged by weird-ways, not benculbert". That is the proof: the

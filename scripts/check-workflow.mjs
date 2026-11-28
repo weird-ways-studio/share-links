@@ -20,7 +20,7 @@ export const PINNED = {
 };
 export const DEPLOY_SET = ['/package.json', '/package-lock.json', '/src/*.mjs', `/${LIVE}`, `/${STAGING}`];
 export const VARS = ['CF_ACCOUNT_ID', 'GATE_WORKER_NAME', 'DASHBOARD_WORKER_NAME'];
-const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'configs', 'approval', 'tip', 'deploy'];
+const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'approval', 'configs', 'tip', 'deploy'];
 // The approval gate (RCA 9eb56fd4, plan v5.1 section 12): its anchor and owner lines, and the lines that make it refuse.
 export const OWNER = 'owner=benculbert';
 export const ANCHOR = /^anchor=[0-9a-f]{40}$/;
@@ -28,7 +28,7 @@ const GATE_LINES = [
   'set -euo pipefail', OWNER,
   'test "$(jq -r .status <<<"$chain")" = ahead || fail "main is not a descendant of the anchor $anchor"',
   'while [ "$c" != "$anchor" ]; do',
-  '  if [ "$c" = "$GITHUB_SHA" ] && [ "$merger" != "$owner" ]; then fail "$c (pull request $num) was merged by $merger, not $owner"; fi',
+  '  [ "$merger" = "$owner" ] || fail "$c (pull request $num) was merged by $merger, not $owner"',
 ];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
@@ -69,7 +69,7 @@ export function checkWorkflow(text) {
     if (s.run !== undefined && s.shell !== 'bash') p.push(`step ${i + 1} must run in bash`);
     if (s.with && JSON.stringify(s.with).includes('cache')) p.push(`step ${i + 1} uses a cache`);
   });
-  const [checkout, refuse, pins, node, install, configs, approval, tip, deploy] = steps;
+  const [checkout, refuse, pins, node, install, approval, configs, tip, deploy] = steps;
   if (checkout?.uses?.split('@')[0] !== 'actions/checkout' || !same(checkout.with, { ref: '${{ github.sha }}',
     'persist-credentials': false, 'fetch-depth': 1, 'sparse-checkout': DEPLOY_SET.join('\n') + '\n', 'sparse-checkout-cone-mode': false }))
     p.push('step 1 must check out exactly github.sha, only the deploy file set, without persisted credentials');
@@ -82,10 +82,10 @@ export function checkWorkflow(text) {
   if (node?.uses?.split('@')[0] !== 'actions/setup-node' || !same(node.with, { 'node-version': '22.23.4' })) p.push('step 4 must be setup-node 22.23.4 only');
   if (install?.run !== 'npm ci --ignore-scripts --no-audit --no-fund') p.push('step 5 must be npm ci --ignore-scripts');
   if (!same(configs?.env, Object.fromEntries(VARS.map((v) => [v, `\${{ vars.${v} }}`]))) || !configs.run.includes('jq -n'))
-    p.push('step 6 must map exactly the three inert inputs from vars and write the configs with jq');
+    p.push('step 7 must map exactly the three inert inputs from vars and write the configs with jq');
   if (!same(approval?.env, { GH_TOKEN: '${{ github.token }}' }) || !has(approval, ...GATE_LINES)
     || approval.run.split('\n').filter((l) => ANCHOR.test(l)).length !== 1 || /\|\|\s*true|continue|set \+e/.test(approval.run.replace('read -r base head extra <<<"$parents" || true', '')))
-    p.push('step 7 must be the approval gate: one anchor, owner benculbert, the workflow token only, nothing made harmless');
+    p.push('step 6 must be the approval gate (before the configs, so it runs without variables): one anchor, owner benculbert, the workflow token only, nothing made harmless');
   if (!has(tip, 'set -euo pipefail', TIP, TIPTEST))
     p.push('step 8 must be the tip-of-main check');
   if (!same(Object.keys(deploy?.env || {}), ['CLOUDFLARE_API_TOKEN', 'WRANGLER_LOG', 'WRANGLER_SEND_METRICS'])
@@ -94,8 +94,8 @@ export function checkWorkflow(text) {
       '  npx --no-install wrangler deploy --config "deploy/out/$w.json" --tag "$GITHUB_SHA" --message "commit $GITHUB_SHA"', 'done'))
     p.push('step 9 must hold the token, refuse when it is empty, and deploy both Workers tagged with the SHA');
   if ((text.match(/secrets\./g) || []).length !== 1) p.push('the secret must be named exactly once (step 9)');
-  if ((text.match(/github\.token/g) || []).length !== 1 || /GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('the workflow token may be named once (step 7 env); no indexed secrets');
-  if ((text.match(/vars\./g) || []).length !== VARS.length) p.push('vars may be read only by step 6');
+  if ((text.match(/github\.token/g) || []).length !== 1 || /GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('the workflow token may be named once (step 6 env); no indexed secrets');
+  if ((text.match(/vars\./g) || []).length !== VARS.length) p.push('vars may be read only by step 7');
   const runs = steps.map((s) => s.run || '').join('\n');
   if (/(^|[\s;&|(])(node|sh|bash|source|\.)\s+(\.\/)?(scripts|src|test|deploy)\//m.test(runs) || /\bnpm (run|test|exec|start)\b/.test(runs))
     p.push('the job must run no repository code');
