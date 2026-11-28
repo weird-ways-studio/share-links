@@ -12,8 +12,10 @@ Plan: studio-os `docs/specifications/beat-em-share/PLAN-ac2d3da0.md` v4. See REA
 - Agents never write `.github/workflows/` (the token cannot) and do not merge (procedure; GitHub cannot enforce
   it). A workflow change is proposed in `deploy/workflow/deploy.yml`; Ben copies it into place, merges, and approves
   only the run whose commit matches his merge (DESIGN-deploy-boundary.md).
-- After Ben commits a workflow change, the builder checks the PR head's two copies are identical and comments the
-  result (paste errors only). After **every** merge, an agent other than the builder runs
+- A workflow change is two pull requests (plan v5.1 section 12): the agent's, changing `deploy/workflow/deploy.yml`,
+  then Ben's own, changing only `.github/workflows/deploy.yml`; the builder checks Ben's is that one file,
+  byte-identical to `main`'s reviewed copy, comments, and approves it. Agents keep their branches up to date; Ben never
+  taps Update branch. After **every** merge, an agent other than the builder runs
   `node scripts/verify-merge.mjs https://github.com/weird-ways-studio/share-links.git <merge> <approved head> --out
   <dir> --runs weird-ways-studio/share-links` (anonymous), and, when the workflow changed, its own Codex review of
   the fetched `deploy.yml`; it comments the raw output, the run link and (if any) the verbatim review on the PR. Ben

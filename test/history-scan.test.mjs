@@ -193,3 +193,12 @@ test('refused: a deny rule or secret pattern matching inside either allowed addr
   ghFails(ghRepo({ author: `${BEN_NOREPLY} <${BEN_NOREPLY}>` }), /email address at commit \w+ line 3/); // only the bracketed one
   assert.deepEqual(ghRun(ghRepo()).found, []); // and with ordinary rules the same commit passes
 });
+
+// RCA 9eb56fd4: a GitHub web merge made by the agents' account fails unless its exact id is in the accepted list
+// (only a40b5b1, pull request #3), so the daily scan sees any other agent merge.
+test('refused: an agent-made GitHub web merge whose id is not accepted; the list holds only a40b5b1', async () => {
+  const { ACCEPTED_AGENT_MERGES } = await import('../scripts/history-scan.mjs');
+  assert.deepEqual(ACCEPTED_AGENT_MERGES, ['a40b5b1c07f601925afced9275700eba4f348925']);
+  ghFails(ghRepo({ author: IDENTITY, parents: 2, message: 'Merge pull request #9 from weird-ways-studio/x\n' }), /committer is not/);
+  ghFails(ghRepo({ author: IDENTITY, parents: 2 }), /signature or merge tag header/);
+});

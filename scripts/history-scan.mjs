@@ -23,6 +23,10 @@ export const ALLOWED_EMAILS = ['weird.ways@proton.me', 'noreply@anthropic.com'];
 // benculbert's id 7467063 was read once from GitHub's user API (`gh api users/benculbert`), 2026-11-27.
 export const BEN_NOREPLY = ['7467063+benculbert', 'users.noreply.github.com'].join('@');
 export const GITHUB_COMMITTER = `GitHub <${['noreply', 'github.com'].join('@')}>`;
+// GitHub web merges made by the agents' account and accepted by Ben as history (exact ids, never a pattern): any
+// other agent merge still fails the scan, which is how the daily checker sees one. a40b5b1: pull request #3, merged
+// by weird-ways on 2026-11-28 (RCA 9eb56fd4); accepted when Ben's plan v5.1 anchor change merges (section 12).
+export const ACCEPTED_AGENT_MERGES = ['a40b5b1c07f601925afced9275700eba4f348925'];
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 export const SHAPES = [
   ['32-hex id', /\b[0-9a-f]{32}\b/gi],
@@ -102,12 +106,14 @@ export function githubSignature(github, oid) {
 
 // Which expected kind a commit's headers fit ('web edit' | 'web merge'), or null. Identity shape only; the
 // signature evidence is asked for separately.
-function githubKind(head) {
+function githubKind(head, oid) {
   const lines = head.split('\n'), id = (k) => lines.filter((l) => l.startsWith(`${k} `)).map((l) => /^\w+ (.*) \d+ [+-]\d{4}$/.exec(l)?.[1]);
   const [authors, committers] = [id('author'), id('committer')], parents = lines.filter((l) => l.startsWith('parent ')).length;
   const sigs = lines.filter((l) => /^(gpgsig|gpgsig-sha256|mergetag) /.test(l));
   if (authors.length !== 1 || committers.length !== 1 || sigs.length !== 1 || !sigs[0].startsWith('gpgsig ')) return null;
-  if (!authors[0]?.endsWith(` <${BEN_NOREPLY}>`) || committers[0] !== GITHUB_COMMITTER) return null;
+  if (committers[0] !== GITHUB_COMMITTER) return null;
+  if (authors[0] === IDENTITY && parents === 2 && ACCEPTED_AGENT_MERGES.includes(oid)) return 'agent web merge, accepted';
+  if (!authors[0]?.endsWith(` <${BEN_NOREPLY}>`)) return null;
   return parents === 1 ? 'web edit' : parents === 2 ? 'web merge' : null;
 }
 
@@ -130,7 +136,7 @@ export function scan({ repo, refs, denyFile, patternsFile, github = 'weird-ways-
     const short = id.slice(0, 10), where = path ? `${type} ${short} ${cut(path, rules)}` : `${type} ${short}`;
     if (type === 'commit') {
       const text = data.toString('utf8');
-      const head = text.slice(0, text.indexOf('\n\n')), kind = githubKind(head);
+      const head = text.slice(0, text.indexOf('\n\n')), kind = githubKind(head, id);
       let exempt = false; const allow = {};
       if (kind) {
         let sig = null;

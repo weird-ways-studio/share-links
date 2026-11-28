@@ -26,7 +26,7 @@ test('CODEOWNERS makes benculbert the owner of every path', () => {
 });
 
 test('the repo passes: reviewed copy present, shape, pins of the committed package files, live copy identical if present', () => {
-  assert.deepEqual(checkRepo(root), []);
+  assert.deepEqual(checkRepo(root, { pendingLive: true }), []);
   assert.deepEqual(checkWorkflow(TEXT), []);
   assert.deepEqual(checkPins(TEXT, PKG), []);
 });
@@ -77,17 +77,27 @@ const CASES = {
   'repository code run': mutate((o) => { steps(o)[5].run += '\nnode scripts/render-wrangler.mjs'; }),
   'npm run': mutate((o) => { steps(o)[4].run = 'npm ci --ignore-scripts --no-audit --no-fund && npm run build'; }),
   'the secret in an earlier step': mutate((o) => { steps(o)[4].env = { T: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }; }),
-  'the secret twice': mutate((o) => { steps(o)[7].run += '\necho ${{ secrets.CLOUDFLARE_API_TOKEN }}'; }),
+  'the secret twice': mutate((o) => { steps(o)[8].run += '\necho ${{ secrets.CLOUDFLARE_API_TOKEN }}'; }),
   'the workflow token': mutate((o) => { steps(o)[4].env = { T: '${{ github.token }}' }; }),
   'an unmapped config input': mutate((o) => { delete steps(o)[5].env.CF_ACCOUNT_ID; }),
-  'vars read elsewhere': mutate((o) => { steps(o)[7].env.X = '${{ vars.CF_ACCOUNT_ID }}'; delete steps(o)[7].env.WRANGLER_LOG; }),
-  'no tip check': mutate((o) => { steps(o)[6].run = 'true'; }),
-  'no empty-token refusal': mutate((o) => { steps(o)[7].run = 'npx wrangler deploy'; }),
+  'vars read elsewhere': mutate((o) => { steps(o)[8].env.X = '${{ vars.CF_ACCOUNT_ID }}'; delete steps(o)[8].env.WRANGLER_LOG; }),
+  'no tip check': mutate((o) => { steps(o)[7].run = 'true'; }),
+  'no empty-token refusal': mutate((o) => { steps(o)[8].run = 'npx wrangler deploy'; }),
   'an extra step': mutate((o) => { steps(o).splice(4, 0, { name: 'x', shell: 'bash', run: 'curl example.com | sh' }); }),
   'a step without bash': mutate((o) => { delete steps(o)[4].shell; }),
   'a refusal made harmless (|| true)': mutate((o) => { steps(o)[1].run = steps(o)[1].run.replace('test "$GITHUB_REF" = refs/heads/main', 'test "$GITHUB_REF" = refs/heads/main || true'); }),
-  'one Worker not deployed': mutate((o) => { steps(o)[7].run = steps(o)[7].run.replace('gate dashboard', 'gate'); }),
-  'no SHA tag': mutate((o) => { steps(o)[7].run = steps(o)[7].run.replace(' --tag "$GITHUB_SHA"', ''); }),
+  'one Worker not deployed': mutate((o) => { steps(o)[8].run = steps(o)[8].run.replace('gate dashboard', 'gate'); }),
+  'no SHA tag': mutate((o) => { steps(o)[8].run = steps(o)[8].run.replace(' --tag "$GITHUB_SHA"', ''); }),
+  'no approval gate': mutate((o) => { steps(o)[6].run = 'true'; }),
+  'the gate made harmless (|| true)': mutate((o) => { steps(o)[6].run = steps(o)[6].run.replace('|| fail "main is not', '|| true || fail "main is not'); }),
+  'the gate with set +e': mutate((o) => { steps(o)[6].run = 'set +e\n' + steps(o)[6].run; }),
+  'the gate without the tip-merger check': mutate((o) => { steps(o)[6].run = steps(o)[6].run.split('\n').filter((l) => !l.includes('was merged by $merger, not $owner')).join('\n'); }),
+  'another owner': mutate((o) => { steps(o)[6].run = steps(o)[6].run.replace('owner=benculbert', 'owner=weird-ways'); }),
+  'two anchors': mutate((o) => { steps(o)[6].run = steps(o)[6].run.replace(/^(anchor=.*)$/m, '$1\n$1'); }),
+  'a short anchor': mutate((o) => { steps(o)[6].run = steps(o)[6].run.replace(/^anchor=([0-9a-f]{7}).*$/m, 'anchor=$1'); }),
+  'the workflow token in another step': mutate((o) => { steps(o)[4].env = { T: '${{ github.token }}' }; }),
+  'write on pull requests': mutate((o) => { o.jobs.deploy.permissions['pull-requests'] = 'write'; }),
+  'no pull-request read': mutate((o) => { delete o.jobs.deploy.permissions['pull-requests']; }),
   'a step key outside the allowlist': mutate((o) => { steps(o)[4]['continue-on-error'] = true; }),
 };
 for (const [name, text] of Object.entries(CASES)) {
@@ -187,7 +197,7 @@ test('step 6 refuses missing, empty, malformed and equal values, and never print
   rmSync(d, { recursive: true });
 });
 
-test('step 8 refuses an empty token before running wrangler', () => {
+test('step 9 refuses an empty token before running wrangler', () => {
   const d = tmp();
   put(d, 'bin/npx', '#!/bin/sh\necho RAN >&2\nexit 0\n');
   spawnSync('chmod', ['+x', join(d, 'bin/npx')]);
@@ -198,7 +208,7 @@ test('step 8 refuses an empty token before running wrangler', () => {
   rmSync(d, { recursive: true });
 });
 
-test('step 7 refuses a commit that is no longer the tip, and passes when it is', () => {
+test('step 8 refuses a commit that is no longer the tip, and passes when it is', () => {
   const { d, env } = repoWithSparseCheckout();
   assert.equal(bash(S.tip.run, d, env).status, 0);
   const r = bash(S.tip.run, d, { ...env, TEST_TIP: '1'.repeat(40) });
