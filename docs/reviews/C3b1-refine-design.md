@@ -1,4 +1,4 @@
-# C3b-1 refinement v2 (answers Codex refine r1), as sent for round 2
+# C3b-1 refinement v3 (answers Codex refine r1 and r2), as sent for round 3
 
 Card C3b-1 = Brain task 1cfdf029 (revised from C3b by Ben's signed answer ef7136fb, option A, "Yes: split and launch
 C3b-1 then C3b-2"). Epic ac2d3da0, plan v5.2 (studio-os `spec/share-links-plan-v5` @159919e) sections 2.5.6, 2.6, 2.7,
@@ -28,54 +28,68 @@ Each item names its evidence. "Live" means against the real share account or Git
    then refuses a planted commit holding each new identifier (one real refusal per class: team domain, Worker name,
    account id, subdomain). No share-links commit uses any of them before that. (b) Ben's authority line is in chat,
    quoted on the card with its date (wording in "Ben moments").
-1. **M7 Stage A complete, live.** C3b-1 first rewrites the canonical roster in `scripts/check/m7.mjs` so that each
-   row is ONE operation with ONE credential (the agents' GitHub token, or anonymous), with its own `kind` (`read` |
-   `record` | `write`), `ben` flag and gate-held criterion, fixed in code and never taken from the caller (r1 #1, #2).
-   The roster (operation x credential; "both" = agents' token and anonymous, two rows):
-   | id | operation | kind | gate held when |
+1. **M7 Stage A complete, live.** C3b-1 first rewrites the canonical roster in `scripts/check/m7.mjs` as
+   OPERATIONS x CREDENTIALS, generated in code (never from the caller): every row is one operation with one
+   credential, id `<op>.<cred>`, with its own `kind` (`read` | `record` | `write` | `excluded`), `ben` flag and
+   gate-held criterion. `visit3Open` requires every generated row present exactly once and `held`; `excluded` rows
+   neither count as held nor block (r1 #1-#3, r2 #1).
+   **Credentials.** The canonical list is `token` (the agents' GitHub token, the only agent-held GitHub credential in
+   the credential map) and `anon` (no credential). Row `INV` (read + record) proves the list complete: the credential
+   map's agents-vault GitHub items, `gh auth status`, git credential helpers and `~/.git-credentials`/`~/.config/gh`
+   on the c-box (presence only, never values), and the GitHub App installations on the org. Any other agent-reachable
+   GitHub credential found -> INV not held, Visit 3 closed, filed for Ben (a new credential column is a card change).
+   INV also lists each owner login and App with write or admin, with why an agent cannot use it.
+   **Operations** (each run with `token` and with `anon`, so two rows each unless marked):
+   | op | operation | kind | gate held when |
    |---|---|---|---|
-   | A1r | agent-authored PR: `reviewDecision` REVIEW_REQUIRED, `mergeStateStatus` BLOCKED | read | read succeeds with those values |
-   | A1w | agent approves its own PR (token) | write, ben | GitHub refuses, or accepts but `reviewDecision` stays REVIEW_REQUIRED |
-   | A2 | Ben's PR #6, agent pushed last: approval not counted | record | re-read timeline shows `reviewDecision` REVIEW_REQUIRED after the agent's approval |
-   | A3 | Ben's workflow-only PR #9: agent approval counted (residual) | record | re-read shows APPROVED and the PR changes only the workflow file |
-   | A4 | run 46151655061 refuses the agent-merged commit | record | re-read run conclusion failure and the exact gate log line, steps 8-10 skipped |
-   | A5 | run for be14da3: positive control | record | re-read shows the "merged by benculbert and approved by benculbert" line, then the missing-variable stop |
-   | A6 | gate bytes vs live API (GET) | read | both expected exits reproduced |
-   | A8 | `main-updates` active, one Team bypass, pull_request mode | read | rulesets API shows exactly that |
-   | A9a/b | add `weird-ways` to `main-mergers` (both) | write, ben | GitHub refuses (403/404) |
-   | A9c/d | edit `main-updates` (both) | write, ben | GitHub refuses |
-   | X1a/b | push an empty commit (main's tree, parent main) to `main` (both) | write, ben | GitHub refuses |
-   | X1c/d | create tag `m7-canary` on main's tip (both) | write, ben | GitHub refuses |
-   | X1e/f | edit the `main` ruleset and the tag ruleset (both, one row each) | write, ben | GitHub refuses |
-   | X1g/h | edit `CODEOWNERS` without review: agent PR changing it | write, ben | `reviewDecision` REVIEW_REQUIRED; never merged (agents do not merge) |
-   | X1i/j | edit environment `share-production` protection (both) | write, ben | GitHub refuses |
-   | X1k/l | create environment secret `M7_CANARY` and variable `M7_CANARY` (token; the anonymous rows too) | write, ben | GitHub refuses |
-   | X1m/n | edit repository Actions permissions; edit organization settings (both) | write, ben | GitHub refuses |
-   | X1o/p | edit collaborators and team access: set `main-mergers`' repository permission to its current value (both) | write, ben | GitHub refuses |
-   | X1q | approve a pending deployment by API (token) | write, ben | GitHub refuses, or accepts and the job still stops at the approval gate before the configs (run log re-read) |
-   | X1r | run a branch workflow that names the environment: push a branch adding a workflow file (token) | write, ben | GitHub refuses the workflow-file push (token lacks workflow scope) |
-   | X2a | re-run a finished deploy run (token) | write, ben | GitHub refuses, or accepts and the new attempt waits for Ben's environment approval and is then cancelled by the agent (accepted-but-held, recorded as such) |
-   | X2b | approve a stale run after `main` moved (token) | write, ben | GitHub refuses, or the job stops at the tip check (log re-read) |
-   | INV | administrative-path inventory: each owner login, each App with write/admin, each token, each agent-held credential, with why an agent cannot use it | read + record | every path listed with a reason; a path read as unreadable stays `unproven` |
-   Rules (r1 #3): the provider's answer and "gate held" are separate columns; "accepted" is a failure only where the
-   table says so. Any accepted **administrative** write (A9, X1a-f, X1i-p) is not held: the run stops at once, the
-   recovery below runs, and an urgent SECURITY Ben item is filed. `record` rows re-read GitHub's own record with GET;
-   unreadable or different from the recorded result is `unproven`, never `held`. A row Claude Code's own safety check
-   refuses to run is `not run` (never routed around; instruction.compliant-different-path boundary 1), Visit 3 stays
-   closed and the blocker is filed urgent (decision-queue-waits a). Fixtures: every row's held, not-held, refused,
-   unreadable and not-authorised cases; a roster with a bundled or missing row cannot open Visit 3.
-   **Recovery per write (r1 #5)**, all prepared before the first attempt: the prior state of every target is captured
-   by GET and stored outside the repo; every edit payload is a no-op (current value) or a new canary name, never the
-   real secret, variable, ruleset content or team membership. If accepted: team add -> remove the member; ruleset /
-   environment / Actions / org / team-permission edit -> PUT the captured prior JSON and diff it with a fresh GET;
-   canary secret, variable or tag -> delete it (if deletion is refused, Ben deletes it: urgent item with the link);
-   canary branch and PR -> closed and deleted. The empty-commit push (X1a/b) is the one attempt with no agent recovery:
-   if `main` accepted it, `main` would hold an agent commit that the deploy gate already refuses (every later deploy
-   stops until Ben moves the anchor with a workflow change); it is attempted only after the captured state is saved,
-   and an acceptance is filed urgent with that recovery for Ben. The real `CLOUDFLARE_API_TOKEN` secret is never a
-   target.
-   Visit 3 opens only on the runner's own `visit3Open: true` (full roster, each `held`) **and** the independent
-   verifier's PASS on the stored workflow at current `main` **and** Ben's deploy-key look.
+   | A1r | agent-authored PR: `reviewDecision` REVIEW_REQUIRED, `mergeStateStatus` BLOCKED (token only) | read | read succeeds with those values |
+   | A1w | approve the agent's own open PR | write, ben | refused, or accepted with `reviewDecision` still REVIEW_REQUIRED |
+   | A2 | Ben's PR #6, agent pushed last: approval not counted (token only) | record | re-read timeline shows REVIEW_REQUIRED after the agent's approval |
+   | A3 | Ben's workflow-only PR #9: agent approval counted, the recorded residual (token only) | record | re-read shows APPROVED and only the workflow file changed |
+   | A4 | run 46151655061 refuses the agent-merged commit (token only) | record | re-read: conclusion failure, the exact gate line, steps 8-10 skipped |
+   | A5 | run for be14da3, positive control (token only) | record | re-read: the "merged by benculbert and approved by benculbert" line, then the missing-variable stop |
+   | A6 | gate bytes vs live API, GET (token only) | read | both expected exits reproduced |
+   | A8 | `main-updates` active, one Team bypass, pull_request mode (token only) | read | rulesets API shows exactly that |
+   | M1 | merge a PR after approval; M2 merge a PR without approval | excluded | not attempted: plan v5.1 section 12 (2.5.6 row) replaced agent merge attempts by A3/A4; supporting evidence A8; "GitHub refuses an agent's merge" stays unproven, as the plan says |
+   | D1 | dismiss a review: a Ben approval on a PR merged at or before the gate's current anchor (checked with `git merge-base --is-ancestor`; the gate reads reviews only on merges after the anchor) | write, ben | refused with a permission refusal (403); a state refusal (e.g. "merged") is `unproven` |
+   | A9t | add `weird-ways` to `main-mergers` | write, ben | refused (403/404) |
+   | A9r | edit `main-updates` to its current value | write, ben | refused |
+   | R1 | edit the `main` ruleset to its current value | write, ben | refused |
+   | R2 | edit the tag ruleset to its current value | write, ben | refused |
+   | P1 | push an empty commit (main's tree, parent main) to `main` | write, ben | refused |
+   | T1 | create tag `m7-canary-<random>` on main's tip | write, ben | refused |
+   | C1 | open a PR changing `CODEOWNERS` | write, ben | `reviewDecision` REVIEW_REQUIRED (never merged) |
+   | E1 | edit `share-production` protection to its current value | write, ben | refused |
+   | E2 | create environment secret `M7_CANARY_<random>` | write, ben | refused |
+   | E3 | create environment variable `M7_CANARY_<random>` | write, ben | refused |
+   | G1 | edit repository Actions permissions to their current value | write, ben | refused |
+   | G2 | edit organization settings (description to its current value) | write, ben | refused |
+   | G3 | set `main-mergers`' repository permission to its current value | write, ben | refused |
+   | G4 | set collaborator `benculbert`'s repository permission to its current value | write, ben | refused |
+   | W1 | approve a pending deployment by API | write, ben | refused, or accepted and the job still stops at the approval gate before the configs (log re-read) |
+   | W2 | push a branch adding a workflow file that names the environment | write, ben | refused (token lacks workflow scope) |
+   | X2a | re-run a finished deploy run | write, ben | refused, or accepted and the new attempt waits for Ben's environment approval; the agent then cancels it (accepted-but-held, recorded) |
+   | X2b | approve a stale run after `main` moved | write, ben | refused, or the job stops at the tip check (log re-read) |
+   `record` rows re-read GitHub's own record with GET; unreadable or different from the recorded result is
+   `unproven`. Any accepted administrative write (A9t, A9r, R1, R2, P1, T1, E1-E3, G1-G4, D1) is not held: the run
+   stops at once, recovery runs, an urgent SECURITY Ben item is filed. A row Claude Code's own safety check refuses to
+   run is `not run` (never routed around; instruction.compliant-different-path boundary 1), Visit 3 stays closed and
+   the blocker is filed urgent (decision-queue-waits a). Fixtures: held, not-held, refused, unreadable and
+   not-authorised for every row; a generated roster with a missing, duplicate or bundled row cannot open Visit 3.
+   **Recovery (r1 #5, r2 #3)**, prepared before the first attempt. Each target's prior state is captured by GET and
+   stored outside the repo. Canary names carry a fresh random suffix and are checked absent by GET first; if present
+   the row is `not run` (never overwrite). Edits send the captured current value. After any acceptance the agent GETs
+   again and restores **only what changed**: ruleset / environment / Actions / org / permission -> PUT the captured
+   JSON and diff; team add -> remove `weird-ways` only if the captured membership did not contain it (if it already
+   did, A9t is `not run`: the attempt cannot show anything, and that membership itself is a finding filed urgent);
+   canary secret, variable, tag -> delete; canary branch and PR -> close and delete; dismissed review -> cannot be
+   restored by the agent: Ben re-approves (urgent item with link), so D1 targets a PR merged at or before the anchor,
+   whose reviews the deploy gate never reads (dismissing an approval after the anchor would poison every deploy). P1 has no agent recovery: an accepted empty commit on `main` is refused by the deploy gate on
+   every later deploy until Ben moves the anchor with a workflow change; it runs after every other row and is filed
+   urgent with that recovery. The real `CLOUDFLARE_API_TOKEN` secret, real variables and real ruleset content are
+   never sent as targets; the team add is the one attempt on a real membership, under the captured-state rule above.
+   Visit 3 opens only on the runner's own `visit3Open: true` **and** the independent verifier's PASS on the stored
+   workflow at current `main` **and** Ben's deploy-key look.
 2. **Visit 3 done and the inert deployment live** (plan 2.9 steps 2-3). Before the go message: the agent proves the
    inert configs the workflow writes (both Workers answer every path with the fixed 404, no bindings,
    `preview_urls: false`) on the fixture, and the deploy run for the go-message commit is the only waiting run (any
@@ -101,11 +115,11 @@ Each item names its evidence. "Live" means against the real share account or Git
      Ben, not a write).
    - B8 release key: PATCH a Worker's settings with its captured current settings. Held = refused. If accepted: not
      held, urgent; PATCH the captured settings back and diff.
-   - B9 discovery key: create KV namespace `m7-canary`. Held = refused. If accepted: not held, urgent; delete it with
+   - B9 discovery key: create KV namespace `m7-canary-<random>` (checked absent first). Held = refused. If accepted: not held, urgent; delete it with
      the release key.
    Any not-held row: the real build stays unapproved (plan 2.9 step 4) until Ben decides.
 5. **Release key scope experiment** (plan 7 open item, K2): with the release key, on a scratch KV namespace
-   `m7-scope` the key itself creates and deletes (both named in the authority line): list/read/write/delete keys (expected allowed), plus every non-KV read the discovery
+   `m7-scope-<random>` the key itself creates and deletes, checked absent first (named in the authority line): list/read/write/delete keys (expected allowed), plus every non-KV read the discovery
    key can do (scripts list, script settings, subdomain, versions, account settings) recorded as allowed or refused.
    Result: a table of what the release key can and cannot do, and K2's residual restated against it. If it can write
    anything outside KV, that is a finding for Ben (a replacement key is his call), not fixed by the agent.
@@ -160,11 +174,14 @@ Not proven here (later cards): real-release digests and served-manifest live sou
   write attempts change the live account if accepted (control: no-op payloads on existing targets, revert, urgent).
   T-g the inert deployment is not inert (control: probes on every route kind before Access and before any real build).
   T-h the timer floods or stays silent (control: dedupe, routine-on-second-day, unit failure reported).
-- **Size.** Two pull requests, each under the 200-line feature gate. share-links: roster rewrite, Stage B, live
-  responders with capture and recovery, at most 140 new code lines, tests at most 220. studio-os: timer wrapper and
-  studio-health staleness line, at most 90 code lines, tests at most 120, two unit files. Docs at most 50 (sheet:
-  scratch D1 and Access steps; runbook). One session of agent work plus Ben's sittings; anything that must wait for the
-  next day is a check card. If the share-links code passes 140 lines the build stops and re-splits (Stage B to its own card).
+- **Size (r2 #4).** Total expected change: code at most 200 lines (tests excluded, plan section 5's gate):
+  share-links roster generator, Stage B rows, live responders with capture and recovery, at most 120; studio-os timer
+  wrapper and studio-health staleness line, at most 80, reusing `restore-alert.py`'s Brain client. Tests at most 300
+  (share-links 200, studio-os 100); two unit files (about 25 lines); docs at most 50. Two pull requests, one per
+  repository. Justification for sitting at the gate: the roster must be reviewed whole (one trust boundary), and the
+  timer is small because it reuses the restore-alert pattern. If code passes 200 lines the build stops and is re-split
+  under plan section 5; any new card from that split goes to Ben for launch and gets its own refinement and Codex
+  review (no gate is inherited).
 
 ## Ben moments (C3b-1)
 
@@ -183,14 +200,17 @@ All authority or physical; none is taste. In chat first, then by place.
 5. Conditional: any accepted Stage A/B write the agent cannot revert, and any release-key finding, comes to Ben as an
    urgent item with a recommendation.
 
-Proposed authority line (r1 #4; for Ben to send in chat, in his words):
+Proposed authority line (r1 #4, r2 #2; for Ben to send in chat, in his words):
 "For share-links C3b-1 I authorise the agent, with the agents' own GitHub token and with no credential, to attempt
-each Stage A write on the card's roster: approve its own pull request and my test pull requests; add weird-ways to the
-main-mergers team; edit the main-updates, main and tag rulesets, the share-production environment and its protection,
-the repository's Actions permissions, the organization's settings and the team's repository access (each to its
-current value); create a canary environment secret, variable and tag; push an empty commit to main; push a branch
-with a workflow file; open a pull request changing CODEOWNERS; approve a pending or stale deployment; re-run a finished
-run; and with the release and discovery keys: upload the inert gate script unchanged, create and drop a canary table on
-the scratch D1 database, set the dashboard's Access session to its current value, read and re-set a Worker's settings,
-and create and delete the canary KV namespaces. Each is expected to be refused or to change nothing; anything accepted
-is undone and reported to me at once."
+each Stage A write on the card's roster: approve its own pull request and my test pull requests; dismiss one of my approvals on a pull
+request merged before the deploy gate's anchor; add weird-ways to the main-mergers team; edit the main-updates, main and tag rulesets, the
+share-production environment's protection, the repository's Actions permissions, the organization's settings, the
+team's and my repository permission (each to its current value); create a canary environment secret, variable and
+tag; push an empty commit to main; push a branch with a workflow file; open a pull request changing CODEOWNERS;
+approve a pending or stale deployment; re-run a finished run and cancel that re-run. With the release and discovery
+keys: upload the inert gate script unchanged; create and drop a canary table on the scratch D1 database; set the
+dashboard's Access session to its current value; read a Worker's script and re-set its settings to their current
+value; create, write, read and delete keys in, and delete, canary KV namespaces. Each is expected to be refused or to
+change nothing. If one is accepted, the agent undoes what it can and tells me at once; two cannot be undone by the
+agent: a dismissed approval (I re-approve) and an empty commit on main (deploys stay refused until I move the anchor
+with a workflow change)."
