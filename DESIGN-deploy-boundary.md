@@ -406,6 +406,9 @@ opens a pull request, GitHub requests no code-owner review and one approval from
 
 **What changes.**
 
+0. **Only Ben can move `main`** (plan v5.1 section 12): a second ruleset `main-updates` restricts updates of the
+   default branch, with one bypass actor, a team whose only member is `benculbert`, for pull requests only. GitHub
+   then refuses an agent's merge whoever authored or approved. Items 1-4 stay as defence in depth.
 1. **Last-push approval stays on** (Ben ticked it 2026-11-28). It refuses an agent pushing onto Ben's pull request
    and approving. 4.2's reason for leaving it off (Ben's own paste onto an agent's branch) goes away with item 2.
 2. **Ben's workflow change is its own pull request**, opened by Ben, holding only `.github/workflows/deploy.yml`,
