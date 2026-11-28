@@ -2,9 +2,12 @@
 
 Card C2 (Brain task ed1f8b0e), epic ac2d3da0, plan v4 sections 2.5 and 2.9, as changed by DESIGN-deploy-boundary.md.
 These settings are the deploy boundary: your personal GitHub login, **benculbert**, is the only one that can approve
-code into `main`, write the deploy workflow, and approve a deployment; you also do the merging (by procedure: GitHub
-cannot stop an agent merging a pull request you already approved, but every deployment still needs your approval of
-the run matching your merge). No agent holds that login. Every step
+code into `main`, write the deploy workflow, and approve a deployment; you also do the merging. GitHub cannot stop
+an agent merging, and (RCA 9eb56fd4, 2026-11-28) it lets one agent approval satisfy the rules on a pull request
+**you** opened. So the deploy job itself refuses any commit you did not merge, and any history on `main` holding a
+change whose head you did not approve (except your own workflow-only pull request, whose content is the reviewed
+copy you already approved); every deployment still needs your approval of the run matching your merge. No agent
+holds that login. Every step
 is **FROM MEMORY** (none of these screens has been checked on this repository yet); C3a turns this into the reviewed
 step sheet and the agent proves each setting refuses an agent before any deploy key exists.
 
@@ -31,9 +34,10 @@ You are putting the locks on before any deploy workflow exists on `main`.
    - Target branches: **Add target** -> **Include default branch**.
    - Tick **Restrict deletions** and **Block force pushes**.
    - Tick **Require a pull request before merging**, then: Required approvals **1**; tick **Dismiss stale pull
-     request approvals when new commits are pushed**; tick **Require review from Code Owners**; leave **Require
-     approval of the most recent reviewable push** unticked (you will commit the workflow yourself and then approve;
-     this box would stop you, and it adds nothing against agents, who can never give the code-owner review);
+     request approvals when new commits are pushed**; tick **Require review from Code Owners**; tick **Require
+     approval of the most recent reviewable push** (ticked by you 2026-11-28, RCA 9eb56fd4: without it an agent could
+     push its own commit onto a pull request you opened and approve it; your workflow change is now its own pull
+     request, so this box never stops you);
      Allowed merge methods: **Merge** only (untick Squash and Rebase).
    - **Create**.
 4. **No tags.** Rulesets -> **New ruleset** -> **New tag ruleset**. Name `no-tags`; **Active**; bypass list empty;
@@ -71,6 +75,10 @@ Next: the agent opens the C2 pull request and a second, small pull request.
 
 ## Visit 2 -- add the workflow, merge C2, and three live checks (when the agent sends the links; about 25 minutes)
 
+Done 2026-11-28. Steps 8-14 passed. Step 15's refusal **failed** (the agents' account approved and merged it;
+RCA 9eb56fd4), and steps 9 and 11 are replaced for every later change by Visit 2b and "Each deployment afterwards"
+(your workflow change is its own pull request; you never tap Update branch). Kept as the record.
+
 The agents cannot write workflow files (GitHub refuses them), so you copy the reviewed one into place yourself.
 No deploy key exists yet, so nothing in this visit can deploy; that is why steps 13-14 do not wait for the
 independent check.
@@ -101,41 +109,97 @@ independent check.
 Next: the agent runs the rest of the refusal proofs with its own token, an independent agent checks the workflow
 GitHub stored on `main`, and you get one message with the report.
 
-## Visit 3 -- variables, then the key (sitting 2, after the Cloudflare account exists; about 5 minutes)
+## Visit 2b -- the approval gate (RCA 9eb56fd4; one sitting at github.com, about 30 minutes)
 
-Start only after the agent's message with the passing refusal-proof report and the independent check of the
-workflow GitHub stored on `main` (PASS, and its own Codex review with no fix-now finding).
+Why: on 2026-11-28 the agents' account approved and merged your README pull request #3 (`a40b5b1`). Nothing deployed
+(no key exists), but it showed GitHub takes one agent approval on a pull request you opened. This visit puts a check
+so that only you can move `main` (steps 18a-18b) and into the deploy job a check that refuses such a commit, proven
+by refusing the real one. Where you are: steps 18a-28;
+the key (Visit 3) still waits on this visit and the agent's report.
 
-16. Settings -> Environments -> `share-production` -> **Environment variables** -> **Add environment variable**,
-    once each (values from the Cloudflare step of sitting 2; identifiers, not passwords):
-    - `CF_ACCOUNT_ID` -- 32 characters, digits and letters a-f
-    - `GATE_WORKER_NAME` and `DASHBOARD_WORKER_NAME` -- the two Worker names the sheet gives (lowercase, different)
-17. **Last:** same page -> **Environment secrets** -> **Add environment secret** -> name `CLOUDFLARE_API_TOKEN` ->
-    paste the deploy key. Paste it **only** into this GitHub field, never into the chat. Shape: one line of about 40
-    letters, digits, `-` and `_`. Never add it as a repository secret.
-18. **The inert deployment.** **Actions** -> the run whose commit id is the current tip of `main` (the agent's message
-    names it and links it) -> **Re-run all jobs** -> **Review deployments** -> tick `share-production` -> **Approve
-    and deploy**. Green after about a minute.
+18a. **A one-person team** (organization page; FROM MEMORY). Open `https://github.com/orgs/weird-ways-studio/teams` ->
+    **New team** -> name `main-mergers`, visibility **Visible** (GitHub does not allow a secret team to skip a rule) -> **Create team** -> **Members** -> **Add a member**
+    -> `benculbert` (only you). Then the team's **Repositories** -> **Add repository** -> `share-links` -> role
+    **Write**. Why: GitHub rulesets let a team, not a single person, skip a rule; this team is just you.
+18b. **Only you can move `main`** (repository settings; FROM MEMORY). Settings -> Rules -> Rulesets -> **New ruleset**
+    -> **New branch ruleset**. Name `main-updates`; **Active**; Target: **Include default branch**; tick only
+    **Restrict updates**. Bypass list: **Add bypass** -> team `main-mergers` -> set it to **For pull requests only**.
+    **Create**, then reopen it and check the bypass list shows exactly that team. Leave the `main` ruleset as it is (its bypass list stays empty, so you still need its approvals).
+    Why: an agent's merge is then refused by GitHub itself, whoever opened or approved the pull request.
+19. **Reject the waiting run for `a40b5b1`.** **Actions** -> the `deploy` run for commit `a40b5b1` -> **Review
+    deployments** -> tick `share-production` -> **Reject**. Why: it is the agent-merged commit; it must never run.
+20. **Approve and merge the agent's gate pull request** (link from the agent; it changes the reviewed copy, the
+    procedure and the checks, not the live workflow). **Never tap Update branch** on any pull request: you would become
+    its last pusher and your own approval would stop counting (FROM MEMORY); if the page says the branch is out of
+    date, tell the agent, who updates it. Then **Files changed** (read) -> **Review changes** -> **Approve** ->
+    **Submit review** -> wait for the agent's comment (about a minute: it reads the new rule as GitHub reports it to
+    the agent) -> **Merge pull request** -> **Create a merge commit** -> **Confirm merge**. Approve no run for
+    it (it would refuse anyway: the live workflow differs from the reviewed copy until step 23).
+21. **Open a one-line test pull request**, as Visit 2 step 15 (README on `main` -> pencil -> add a space at the end
+    of the last line -> **Create a new branch for this commit and start a pull request** -> **Create pull request**).
+    Do not approve or merge it. The agent pushes one commit onto it, approves, reads that GitHub now refuses the
+    merge, and closes it.
+22. **Your workflow-only pull request.** Open `deploy/workflow/deploy.yml` on `main` (link from the agent) -> **Copy
+    raw file**. Open `.github/workflows/deploy.yml` on `main` -> pencil (edit) -> select all of the old text -> paste
+    -> **Commit changes...** -> **Create a new branch for this commit and start a pull request** -> **Propose
+    changes** -> **Create pull request**. Do not try to approve it (GitHub never lets an author approve their own).
+23. **Wait for the agent's comment** (about 2 minutes): your pull request changes only that one file, byte-identical
+    to the reviewed copy on `main`, and the agent has approved it. Then **Merge pull request** -> **Create a merge
+    commit** -> **Confirm merge**. Note the short id.
+24. **Approve its run** (same short id) -> **Review deployments** -> **Approve and deploy**. Expected: it stops at
+    "approval gate: a40b5b1... (pull request 3) was merged by weird-ways, not benculbert". That is the proof: the
+    deploy job refuses the real agent-merged commit still in `main`'s history.
+25. **Approve and merge the agent's anchor pull request** (link from the agent), as step 20. It changes one line of
+    the reviewed copy: the anchor becomes your step-23 merge, which accepts `a40b5b1`'s one README space as history.
+26. **Your second workflow-only pull request**, as steps 22-23.
+27. **Approve its run**, as step 24. Expected: the gate passes ("every change on main since ... was merged by
+    benculbert and approved by benculbert") and the run stops at "CF_ACCOUNT_ID is not set or malformed" (no
+    variables yet).
+28. **Branches** (Code -> Branches -> trash icon): delete `benculbert-patch-1` (pull request #3, merged),
+    `benculbert-patch-2` (pull request #4, closed; holds an agent test commit) and the step-21 test branch once the
+    agent has closed it. Keeping them is harmless: they deploy nothing.
+
+Next: the front desk's card (Face ID) to accept the new team and rulesets, the agent's refusal-proof report (plan
+v5.1 section 12, M7-A1 to M7-A9), then Visit 3.
 
 ## Each deployment afterwards (about 3 minutes of taps, plus 2 to 5 minutes waiting)
 
-The agent sends the pull request link.
+The agent sends the pull request link (an agent's pull request, kept up to date with `main` by the agent).
 
-1. **Update branch** if the page says it is out of date, and wait for it.
+1. **Never tap Update branch.** If the page says the branch is out of date, tell the agent and wait.
 2. **Files changed** (read the final version) -> **Approve** -> **Merge pull request** -> **Create a merge commit**.
    Note the short id in "benculbert merged commit `<id>` into main".
 3. **Wait for the independent check's comment** on the pull request (2 to 5 minutes). It must say **PASS** and
    carry a run link. If it says FAIL, or never comes, approve nothing and tell the agent.
 4. Open the run from that link; check it shows the same short id as step 2 -> **Review deployments** -> **Approve
-   and deploy**. Approve no other run.
+   and deploy**. Approve no other run. The job's own approval gate refuses anything you did not approve and merge.
 
-If the pull request changes `deploy/workflow/deploy.yml`, do steps 8-10 of Visit 2 before step 1 here; the
-independent check then also includes its own Codex review of the workflow GitHub stored, so it takes about 5 minutes.
+**When the workflow changes** (two pull requests, about 10 minutes): first the agent's pull request with the new
+reviewed copy (steps 1-2 above; approve no run for it), then your workflow-only pull request (Visit 2b steps 22-23),
+then steps 3-4 above for your pull request's merge; the independent check then also includes its own Codex review of
+the workflow GitHub stored. Never open a pull request of your own that changes anything else: the gate refuses every
+later deployment until a workflow change moves the anchor.
+
+## Visit 3 -- variables, then the key (sitting 2, after the Cloudflare account exists; about 5 minutes)
+
+Start only after Visit 2b and the agent's message with the passing refusal-proof report and the independent check of the
+workflow GitHub stored on `main` (PASS, and its own Codex review with no fix-now finding).
+
+29. Settings -> Environments -> `share-production` -> **Environment variables** -> **Add environment variable**,
+    once each (values from the Cloudflare step of sitting 2; identifiers, not passwords):
+    - `CF_ACCOUNT_ID` -- 32 characters, digits and letters a-f
+    - `GATE_WORKER_NAME` and `DASHBOARD_WORKER_NAME` -- the two Worker names the sheet gives (lowercase, different)
+30. **Last:** same page -> **Environment secrets** -> **Add environment secret** -> name `CLOUDFLARE_API_TOKEN` ->
+    paste the deploy key. Paste it **only** into this GitHub field, never into the chat. Shape: one line of about 40
+    letters, digits, `-` and `_`. Never add it as a repository secret.
+31. **The inert deployment.** **Actions** -> the run whose commit id is the current tip of `main` (the agent's message
+    names it and links it) -> **Re-run all jobs** -> **Review deployments** -> tick `share-production` -> **Approve
+    and deploy**. Green after about a minute.
 
 ## Facts for the checker (C3a/C3b), not for Ben
 
 - The D1 registry database must have read replication **off** (Cloudflare's default, FROM MEMORY); C3b reads the
   database's setting and records it (plan 2.2.2).
-- The refusal proofs that run before step 16 are listed in DESIGN-deploy-boundary.md section 4.7.
+- The refusal proofs that run before step 29 are listed in DESIGN-deploy-boundary.md section 4.7.
 - The real gate's variables (`REGISTRY_D1_ID`, `STATS_D1_ID`, `RELEASES_KV_ID`, `REGISTRY_GENERATION`) arrive with
   the C7 workflow change, not before.

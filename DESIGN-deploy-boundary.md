@@ -396,3 +396,39 @@ sha256 at Ben's plan approval. No new machinery.
 Setup order (Codex s10-r2, later): the procedure file reaches `main` in its own setup pull request first, reviewed
 by Ben as code owner, and its sha256 is pinned in the plan record then. Only a later deploy merge, whose first
 parent already carries the file, can reach PASS. The deploy key stays absent throughout setup.
+
+## 11. RCA 9eb56fd4: the approval gate in the deploy job (2026-11-28; plan v5.1 section 12)
+
+**What failed.** Visit 2 step 15: Ben opened README pull request #3; the agents' account (`weird-ways`) approved and
+merged it (`a40b5b1`). Tests the same night (GraphQL `mergeStateStatus`, no merges): when Ben, the only code owner,
+opens a pull request, GitHub requests no code-owner review and one approval from any writer makes it mergeable.
+4.2's premise "agents can never satisfy the required review" is false for pull requests Ben opens.
+
+**What changes.**
+
+0. **Only Ben can move `main`** (plan v5.1 section 12): a second ruleset `main-updates` restricts updates of the
+   default branch, with one bypass actor, a team whose only member is `benculbert`, for pull requests only. GitHub
+   then refuses an agent's merge whoever authored or approved. Items 1-4 stay as defence in depth.
+1. **Last-push approval stays on** (Ben ticked it 2026-11-28). It refuses an agent pushing onto Ben's pull request
+   and approving. 4.2's reason for leaving it off (Ben's own paste onto an agent's branch) goes away with item 2.
+2. **Ben's workflow change is its own pull request**, opened by Ben, holding only `.github/workflows/deploy.yml`,
+   after the agent's pull request carrying the new reviewed copy has merged. The agent checks it is byte-identical to
+   `main`'s reviewed copy and the only change, comments, and approves it (Ben cannot approve his own); Ben merges.
+   The agent's approval is safe here because of item 3: the only content it can let through is the copy Ben already
+   approved. Ben never taps **Update branch** (it would make him the last pusher); the agent updates its branches.
+3. **The deploy job refuses what Ben did not merge and approve** (step 6, before the configs, the only step given the workflow token, read only,
+   job permission `pull-requests: read`). It walks `main`'s first-parent history from the commit being deployed back
+   to an anchor written in the step, and refuses unless every commit is the merge of exactly one pull request whose
+   head is the merge's second parent, merged by `benculbert`, and either (a) `benculbert`'s latest decisive review approves exactly that head,
+   or (b) the pull request was opened and merged by `benculbert` and changes only `.github/workflows/deploy.yml` to
+   the blob of the reviewed copy at that merge. Any
+   API error, unexpected shape or history longer than one compare page refuses. A refused commit stays in history, so
+   every later deployment refuses too until a workflow change (Ben's) moves the anchor past it: recovery costs one
+   workflow change, never silence.
+4. **The verifier** (deploy/VERIFY-PROCEDURE.md A7, PASS condition 8) checks (a) or (b) for each merge independently.
+
+**What it leaves.** GitHub still accepts an agent's approval on Ben's pull requests whose last push is Ben's, and
+(without `main-updates`) cannot stop an agent merging; both end at the gate, which refuses any history holding a
+merge not made by `benculbert`, so an agent merge never deploys (recovery: a workflow change moving the anchor). The
+gate relies on GitHub's API reporting
+reviews, merger and authorship truthfully (the same trust the ruleset already rests on).

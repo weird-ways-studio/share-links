@@ -20,7 +20,16 @@ export const PINNED = {
 };
 export const DEPLOY_SET = ['/package.json', '/package-lock.json', '/src/*.mjs', `/${LIVE}`, `/${STAGING}`];
 export const VARS = ['CF_ACCOUNT_ID', 'GATE_WORKER_NAME', 'DASHBOARD_WORKER_NAME'];
-const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'configs', 'tip', 'deploy'];
+const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'approval', 'configs', 'tip', 'deploy'];
+// The approval gate (RCA 9eb56fd4, plan v5.1 section 12): its anchor and owner lines, and the lines that make it refuse.
+export const OWNER = 'owner=benculbert';
+export const ANCHOR = /^anchor=[0-9a-f]{40}$/;
+const GATE_LINES = [
+  'set -euo pipefail', OWNER,
+  'test "$(jq -r .status <<<"$chain")" = ahead || fail "main is not a descendant of the anchor $anchor"',
+  'while [ "$c" != "$anchor" ]; do',
+  '  [ "$merger" = "$owner" ] || fail "$c (pull request $num) was merged by $merger, not $owner"',
+];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
 const STEP_KEYS = ['name', 'uses', 'with', 'run', 'env', 'shell'];
@@ -48,7 +57,7 @@ export function checkWorkflow(text) {
   if (!same(Object.keys(job), ['runs-on', 'environment', 'permissions', 'timeout-minutes', 'steps'])) p.push('job keys changed');
   if (job['runs-on'] !== 'ubuntu-24.04') p.push('runner must be GitHub-hosted ubuntu-24.04');
   if (job.environment !== 'share-production') p.push('job must use environment share-production');
-  if (!same(job.permissions, { contents: 'read' })) p.push('job permissions must be contents: read only');
+  if (!same(job.permissions, { contents: 'read', 'pull-requests': 'read' })) p.push('job permissions must be contents: read and pull-requests: read only');
   const steps = Array.isArray(job.steps) ? job.steps : [];
   if (steps.length !== NAMES.length) p.push(`expected exactly ${NAMES.length} steps`);
   steps.forEach((s, i) => {
@@ -60,7 +69,7 @@ export function checkWorkflow(text) {
     if (s.run !== undefined && s.shell !== 'bash') p.push(`step ${i + 1} must run in bash`);
     if (s.with && JSON.stringify(s.with).includes('cache')) p.push(`step ${i + 1} uses a cache`);
   });
-  const [checkout, refuse, pins, node, install, configs, tip, deploy] = steps;
+  const [checkout, refuse, pins, node, install, approval, configs, tip, deploy] = steps;
   if (checkout?.uses?.split('@')[0] !== 'actions/checkout' || !same(checkout.with, { ref: '${{ github.sha }}',
     'persist-credentials': false, 'fetch-depth': 1, 'sparse-checkout': DEPLOY_SET.join('\n') + '\n', 'sparse-checkout-cone-mode': false }))
     p.push('step 1 must check out exactly github.sha, only the deploy file set, without persisted credentials');
@@ -73,17 +82,20 @@ export function checkWorkflow(text) {
   if (node?.uses?.split('@')[0] !== 'actions/setup-node' || !same(node.with, { 'node-version': '22.23.4' })) p.push('step 4 must be setup-node 22.23.4 only');
   if (install?.run !== 'npm ci --ignore-scripts --no-audit --no-fund') p.push('step 5 must be npm ci --ignore-scripts');
   if (!same(configs?.env, Object.fromEntries(VARS.map((v) => [v, `\${{ vars.${v} }}`]))) || !configs.run.includes('jq -n'))
-    p.push('step 6 must map exactly the three inert inputs from vars and write the configs with jq');
+    p.push('step 7 must map exactly the three inert inputs from vars and write the configs with jq');
+  if (!same(approval?.env, { GH_TOKEN: '${{ github.token }}' }) || !has(approval, ...GATE_LINES)
+    || approval.run.split('\n').filter((l) => ANCHOR.test(l)).length !== 1 || /\|\|\s*true|continue|set \+e/.test(approval.run.replace('read -r base head extra <<<"$parents" || true', '')))
+    p.push('step 6 must be the approval gate (before the configs, so it runs without variables): one anchor, owner benculbert, the workflow token only, nothing made harmless');
   if (!has(tip, 'set -euo pipefail', TIP, TIPTEST))
-    p.push('step 7 must be the tip-of-main check');
+    p.push('step 8 must be the tip-of-main check');
   if (!same(Object.keys(deploy?.env || {}), ['CLOUDFLARE_API_TOKEN', 'WRANGLER_LOG', 'WRANGLER_SEND_METRICS'])
     || deploy.env.CLOUDFLARE_API_TOKEN !== '${{ secrets.CLOUDFLARE_API_TOKEN }}'
     || !has(deploy, 'test -n "$CLOUDFLARE_API_TOKEN" || { echo "deploy token not set"; exit 1; }', 'for w in gate dashboard; do',
       '  npx --no-install wrangler deploy --config "deploy/out/$w.json" --tag "$GITHUB_SHA" --message "commit $GITHUB_SHA"', 'done'))
-    p.push('step 8 must hold the token, refuse when it is empty, and deploy both Workers tagged with the SHA');
-  if ((text.match(/secrets\./g) || []).length !== 1) p.push('the secret must be named exactly once (step 8)');
-  if (/github\.token|GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('no use of the workflow token or indexed secrets');
-  if ((text.match(/vars\./g) || []).length !== VARS.length) p.push('vars may be read only by step 6');
+    p.push('step 9 must hold the token, refuse when it is empty, and deploy both Workers tagged with the SHA');
+  if ((text.match(/secrets\./g) || []).length !== 1) p.push('the secret must be named exactly once (step 9)');
+  if ((text.match(/github\.token/g) || []).length !== 1 || /GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('the workflow token may be named once (step 6 env); no indexed secrets');
+  if ((text.match(/vars\./g) || []).length !== VARS.length) p.push('vars may be read only by step 7');
   const runs = steps.map((s) => s.run || '').join('\n');
   if (/(^|[\s;&|(])(node|sh|bash|source|\.)\s+(\.\/)?(scripts|src|test|deploy)\//m.test(runs) || /\bnpm (run|test|exec|start)\b/.test(runs))
     p.push('the job must run no repository code');
@@ -110,12 +122,15 @@ export function checkCopies({ staging, live, workflowFiles }) {
   return p;
 }
 
-export function checkRepo(root) {
+// pendingLive: a pull request that changes the reviewed copy carries no live copy change (agents cannot write
+// .github/workflows/); Ben's own workflow-only pull request follows its merge (plan v5.1 section 12). Until then the
+// copies differ and the deploy job refuses at its byte comparison; this option reports that as pending, not a pass.
+export function checkRepo(root, { pendingLive = false } = {}) {
   const read = (f) => (existsSync(join(root, f)) ? readFileSync(join(root, f)) : undefined);
   const staging = read(STAGING);
   const wfDir = join(root, '.github/workflows');
   const workflowFiles = existsSync(wfDir) ? readdirSync(wfDir).sort() : [];
-  const p = checkCopies({ staging, live: read(LIVE), workflowFiles });
+  const p = checkCopies({ staging, live: read(LIVE), workflowFiles }).filter((x) => !(pendingLive && x === `${LIVE} differs from ${STAGING}`));
   if (staging === undefined) return p;
   const text = staging.toString('utf8');
   const shape = checkWorkflow(text);
@@ -123,7 +138,9 @@ export function checkRepo(root) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const p = checkRepo(join(dirname(fileURLToPath(import.meta.url)), '..'));
+  const pendingLive = process.argv.includes('--pending-live');
+  const p = checkRepo(join(dirname(fileURLToPath(import.meta.url)), '..'), { pendingLive });
+  if (pendingLive) console.log(`PENDING: ${LIVE} must become byte-identical to ${STAGING} through Ben's workflow-only pull request`);
   for (const x of p) console.error(x);
   console.log(p.length ? `workflow check: FAIL (${p.length})` : 'workflow check: PASS');
   process.exit(p.length ? 1 : 0);
