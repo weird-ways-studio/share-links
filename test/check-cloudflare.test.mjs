@@ -194,24 +194,24 @@ test('tunnel configs: only a fully resolved inventory passes', () => {
   assert.equal(t([L], { read: () => { throw new Error('ENOENT'); } }), 'unreadable');
   assert.equal(t([L], { others: "another user's service manager is not inspected" }), 'not-run');
   assert.equal(t([]), 'not-run'); assert.equal(t([L], { needles: [] }), 'not-run');
+  assert.equal(t([{ ...L, env: null }], { others: 'x', read: () => needles[0] }), 'fail'); // a hostname is found even when unresolved
 });
 
-test('collector: a running tunnel counts only as the unchanged MainPID of its unit; any unread part leaves it unproven', () => {
+test('collector: a running tunnel never passes (its environment is not read), but its config is still scanned', () => {
   const EX = '/usr/bin/cloudflared tunnel --config /x/a.yml run', ok = { status: 0, stdout: 't.service x\n' };
-  const unit = (pid, argv) => `Id=t.service\nMainPID=${pid}\nExecMainStartTimestamp=@1000\nExecStart={ path=/usr/bin/cloudflared ; argv[]=${argv} ; ignore_errors=no ; }\nFragmentPath=/u/t.service\n`;
-  const files = (argv, extra = {}) => ({ '/proc/7/cmdline': argv.split(' ').join('\0'), '/proc/7/status': 'Uid:\t1000\t1000', '/u/t.service': '[Unit]', ...extra });
-  const c = (fs, o = {}) => collectLaunchers({ self: 1000, user: 'me', mtime: () => o.mtime ?? 900,
+  const unit = `Id=t.service\nMainPID=7\nExecStart={ path=/usr/bin/cloudflared ; argv[]=${EX} ; ignore_errors=no ; }\nFragmentPath=/u/t.service\n`;
+  const files = (extra = {}) => ({ '/proc/7/cmdline': EX.split(' ').join('\0'), '/proc/7/status': 'Uid:\t1000\t1000', '/u/t.service': '[Unit]', '/x/a.yml': 'ingress: []', ...extra });
+  const c = (fs, o = {}) => collectLaunchers({ self: 1000, user: 'me',
     read: (p) => { if (fs[p] instanceof Error) throw fs[p]; if (!(p in fs)) throw Object.assign(new Error(), { code: 'ENOENT' }); return fs[p]; },
     list: (d) => { if (o[d]) throw o[d]; if (d === '/proc') return ['7', '8']; throw Object.assign(new Error(), { code: 'ENOENT' }); },
-    sc: (scope, ...a) => (o.fail === a.find((x) => !x.startsWith('-')) ? { status: 1, stdout: '' } : a.includes('show') ? { status: 0, stdout: scope.length ? unit(o.userPid ?? 0, o.userArgv ?? EX) : unit(7, EX) } : ok) });
-  const n = (x) => x.launchers.filter((l) => l.exe === 'unresolved').length;
-  assert.deepEqual([n(c(files(EX))), c(files(EX)).others, c(files(EX)).launchers.length], [0, null, 3]); // two units + the process; pid 8 vanished
-  assert.equal(n(c(files('/usr/bin/cloudflared tunnel --config /y/b.yml run'))), 1); // running arguments differ from the unit
-  assert.equal(n(c(files(EX), { mtime: 1500 })), 1); // the unit changed after the tunnel started: its environment is unknown
-  assert.equal(n(c(files(EX, { '/proc/7/cmdline': 'cloudflared\0tunnel\0--config\0rel.yml' }), { userArgv: 'cloudflared tunnel --config rel.yml' })), 1); // same unit name in the user manager: matched by pid, not name
+    sc: (scope, ...a) => (o.fail === a[0] ? { status: 1, stdout: '' } : a[0] === 'show' ? { status: 0, stdout: scope.length ? '' : unit } : ok) });
+  const x = c(files()), needles = [`x.${SUB}.workers.dev`];
+  assert.deepEqual([x.others, x.launchers.length, x.launchers[1].env], [null, 2, null]); // the unit + the running process; pid 8 vanished
+  assert.equal(tunnelCheck({ ...x, needles }).state, 'not-run'); // a removed drop-in could have set a token: never a pass
+  assert.equal(tunnelCheck({ ...c(files({ '/x/a.yml': `- hostname: ${needles[0]}` })), needles }).state, 'fail'); // found all the same
   const EACCES = Object.assign(new Error(), { code: 'EACCES' });
-  for (const x of [c(files(EX), { fail: 'list-unit-files' }), c(files(EX), { fail: 'show' }), c(files(EX), { '/var/lib/systemd/linger': EACCES }),
-    c(files(EX, { '/proc/8/cmdline': EACCES })), c(files(EX), { '/proc': EACCES }), c(files(EX, { '/etc/systemd/system.conf': 'DefaultEnvironment=TUNNEL_TOKEN=x' }))]) assert.ok(x.others);
+  for (const y of [c(files(), { fail: 'list-unit-files' }), c(files(), { fail: 'show' }), c(files(), { '/var/lib/systemd/linger': EACCES }),
+    c(files({ '/proc/8/cmdline': EACCES })), c(files(), { '/proc': EACCES })]) assert.ok(y.others);
 });
 
 test('systemctl show: the merged ExecStart (a drop-in over a vendor unit) is what is resolved', () => {

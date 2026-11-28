@@ -4,8 +4,8 @@
 // Exit 0 PASS, 1 FAIL (an URGENT line names the rows the daily timer must file), 2 UNPROVEN.
 //   node scripts/check-share.mjs [--deny FILE] [--patterns FILE]
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir, tmpdir, userInfo } from 'node:os';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkAll, redact, REPO } from './check/github.mjs';
@@ -25,39 +25,29 @@ export function realScan(extra = []) {
 
 // The tunnel inventory from the effective configuration: every systemd service of the system manager and this user's
 // manager that names cloudflared (merged unit and drop-ins, from `systemctl show`), and every running cloudflared
-// process. A process's environment is never read, so a running process counts as resolved only when it is the MainPID
-// of an inspected service (pid-unique across managers), its own argument vector equals that unit's ExecStart, and no
-// unit file or drop-in changed since it started (so the unit's environment is the one it started with). Any other
-// process, a failed listing, an unreadable entry, a manager config that sets a TUNNEL_ variable, or another user's
-// manager leaves the inventory unproven. deps are injectable for tests.
-const MANAGER_CONF = ['/etc/systemd/system.conf', '/etc/systemd/user.conf', '/etc/systemd/system.conf.d', '/etc/systemd/user.conf.d',
-  '/usr/lib/systemd/system.conf.d', '/usr/lib/systemd/user.conf.d', `${homedir()}/.config/systemd/user.conf`, `${homedir()}/.config/systemd/user.conf.d`];
-export function collectLaunchers({ read = (p) => readFileSync(p, 'utf8'), list = readdirSync, mtime = (p) => statSync(p).mtimeMs / 1000,
-  self = process.getuid(), user = userInfo().username, sc = (scope, ...a) => spawnSync('systemctl', [...scope, ...a], { encoding: 'utf8' }) } = {}) {
-  const launchers = [], mains = new Map(), gone = (e) => e?.code === 'ENOENT' || e?.code === 'ESRCH' || e?.code === 'ENOTDIR';
-  const unresolved = { exe: 'unresolved', argv: [], env: [], cwd: null, texts: [] };
+// process. A running process's environment is never read and cannot be established from current unit files (a drop-in
+// removed after start leaves no trace), so a running tunnel can never pass: its own named config, and the unit it is
+// the MainPID of, are still scanned so a share hostname is found, and the row is otherwise not-run. A failed listing, an
+// unreadable entry or another user's manager also leaves the inventory unproven. deps are injectable for tests.
+export function collectLaunchers({ read = (p) => readFileSync(p, 'utf8'), list = readdirSync, self = process.getuid(), user = userInfo().username,
+  sc = (scope, ...a) => spawnSync('systemctl', [...scope, ...a], { encoding: 'utf8' }) } = {}) {
+  const launchers = [], mains = new Map(), gone = (e) => e?.code === 'ENOENT' || e?.code === 'ESRCH';
   let others = null;
   const miss = (why) => { others ??= why; };
   try { if (list('/var/lib/systemd/linger').some((u) => u !== user)) miss("another user's service manager is not inspected"); } catch (e) { if (!gone(e)) miss('the linger list could not be read'); }
-  for (const p of MANAGER_CONF) {
-    let texts = [];
-    try { texts = p.endsWith('.d') ? list(p).map((f) => read(`${p}/${f}`)) : [read(p)]; } catch (e) { if (!gone(e)) miss('a service manager config could not be read'); }
-    if (texts.some((t) => /TUNNEL_/.test(t))) miss('a service manager config sets a TUNNEL_ variable');
-  }
   for (const scope of [[], ['--user']]) {
     const ls = ['list-unit-files', 'list-units'].map((c) => sc(scope, c, '--all', '--type=service', '--no-legend', '--plain'));
     if (ls.some((r) => r.status !== 0)) { miss('a service manager could not be read'); continue; }
     const names = [...new Set(ls.flatMap((r) => r.stdout.split('\n').map((l) => l.split(/\s+/)[0]).filter((n) => n.endsWith('.service') && !n.includes('@.'))))];
-    const show = names.length ? sc(scope, '--timestamp=unix', 'show', '-p', 'Id,MainPID,ExecMainStartTimestamp,ExecStart,Environment,EnvironmentFiles,PassEnvironment,WorkingDirectory,Description,FragmentPath,DropInPaths', ...names) : { status: 0, stdout: '' };
+    const show = names.length ? sc(scope, 'show', '-p', 'Id,MainPID,ExecStart,Environment,EnvironmentFiles,PassEnvironment,WorkingDirectory,Description,FragmentPath,DropInPaths', ...names) : { status: 0, stdout: '' };
     if (show.status !== 0) { miss('a service manager could not be read'); continue; }
     for (const u of parseShow(show.stdout)) {
-      const files = [u.FragmentPath, ...(u.DropInPaths || '').split(/\s+/)].filter(Boolean);
       let texts;
-      try { texts = files.map(read); } catch { texts = null; }
+      try { texts = [u.FragmentPath, ...(u.DropInPaths || '').split(/\s+/)].filter(Boolean).map(read); } catch { texts = null; }
       if (![u.Description, ...(texts || ['cloudflared']), ...u.exec.map((e) => e.exe)].some((x) => /cloudflared/.test(x || ''))) continue;
       const cwd = /^\//.test(u.WorkingDirectory || '') ? u.WorkingDirectory : null, base = { env: u.env, envFiles: u.envFiles, cwd, texts: texts || [] };
-      if (/^[1-9]\d*$/.test(u.MainPID || '')) mains.set(u.MainPID, { base, files, start: Number(/^@(\d+)$/.exec(u.ExecMainStartTimestamp || '')?.[1]), argvs: u.exec.map((e) => e.argv.join('\0')) });
-      if (!texts || !u.exec.length) launchers.push(unresolved);
+      if (/^[1-9]\d*$/.test(u.MainPID || '')) mains.set(u.MainPID, base);
+      if (!texts || !u.exec.length) launchers.push({ exe: 'unresolved', argv: [], env: [], cwd, texts: texts || [] });
       for (const e of u.exec) launchers.push({ exe: e.exe, argv: e.argv.slice(1), ...base });
     }
   }
@@ -69,9 +59,7 @@ export function collectLaunchers({ read = (p) => readFileSync(p, 'utf8'), list =
     if (basename(argv[0] || '') === 'systemd' && argv.includes('--user') && uid !== self) miss("another user's service manager is not inspected");
     if (basename(argv[0] || '') !== 'cloudflared') continue;
     const u = mains.get(pid);
-    let same = false;
-    try { same = !!u && u.argvs.includes(argv.join('\0')) && u.start > 0 && u.files.every((f) => mtime(f) < u.start); } catch { same = false; }
-    launchers.push(same ? { exe: argv[0], argv: argv.slice(1), ...u.base } : unresolved);
+    launchers.push({ exe: argv[0], argv: argv.slice(1), envFiles: false, cwd: u?.cwd ?? null, texts: u?.texts ?? [], env: null });
   }
   return { launchers, others, read };
 }

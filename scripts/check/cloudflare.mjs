@@ -186,26 +186,29 @@ export function parseShow(text) {
   });
 }
 
-// launchers: [{ exe, argv, env: [keys] | null (unreadable), envFiles, cwd, texts: [unit and drop-in texts] }].
+// launchers: [{ exe, argv, env: [keys] | null (not established), envFiles, cwd, texts: [unit and drop-in texts] }].
+// Every config that can be located is scanned, so a share hostname is found (fail) even where the inventory is not
+// complete; only a complete, resolved inventory passes. Unreadable outranks not-run.
 export function tunnelCheck({ launchers, others, read, needles }) {
-  const n = 'tunnel configs (M8)', nr = (why) => row(n, 'not-run', why);
-  if (!needles.length) return nr('no share hostname discovered to look for');
-  if (others) return nr(others);
-  if (!launchers.length) return nr('no tunnel launcher found (inventory unknown)');
+  const n = 'tunnel configs (M8)';
+  if (!needles.length) return row(n, 'not-run', 'no share hostname discovered to look for');
   const found = (t) => needles.some((x) => t.toLowerCase().includes(x.toLowerCase()));
+  let held = others ? ['not-run', others] : launchers.length ? null : ['not-run', 'no tunnel launcher found (inventory unknown)'];
+  const hold = (state, why) => { if (!held || (state === 'unreadable' && held[0] !== 'unreadable')) held = [state, why]; };
   for (const l of launchers) {
-    if (basename(l.exe) !== 'cloudflared') return nr('a tunnel launcher is not resolved');
-    if (!l.env || l.envFiles || l.env.some((k) => k.startsWith('TUNNEL_')) || l.argv.some((a) => a === '--token' || a.startsWith('--token='))) return nr('a tunnel is configured through a token or the environment; not resolved here');
+    if (l.texts.some(found)) return row(n, 'fail', 'a share hostname appears in a c-box tunnel unit', true);
+    if (basename(l.exe) !== 'cloudflared') { hold('not-run', 'a tunnel launcher is not resolved'); continue; }
+    if (!l.env || l.envFiles || l.env.some((k) => k.startsWith('TUNNEL_')) || l.argv.some((a) => a === '--token' || a.startsWith('--token='))) hold('not-run', "a tunnel's token or environment is not established here");
     const i = l.argv.findIndex((a) => a === '--config' || a.startsWith('--config=')), p = i < 0 ? null : l.argv[i].includes('=') ? l.argv[i].split('=')[1] : l.argv[i + 1];
-    if (!p) return nr('a tunnel config is not named');
-    if (!isAbsolute(p) && !l.cwd) return nr('a relative tunnel config with no known working directory');
+    if (!p) { hold('not-run', 'a tunnel config is not named'); continue; }
+    if (!isAbsolute(p) && !l.cwd) { hold('not-run', 'a relative tunnel config with no known working directory'); continue; }
     const path = isAbsolute(p) ? p : join(l.cwd, p);
-    if (path.endsWith('.json')) return nr('a named config is a credential file; never opened');
+    if (path.endsWith('.json')) { hold('not-run', 'a named config is a credential file; never opened'); continue; }
     let text;
-    try { text = read(path); } catch { return row(n, 'unreadable', 'a named tunnel config could not be read'); }
-    if ([text, ...l.texts].some(found)) return row(n, 'fail', 'a share hostname appears in a c-box tunnel config', true);
+    try { text = read(path); } catch { hold('unreadable', 'a named tunnel config could not be read'); continue; }
+    if (found(text)) return row(n, 'fail', 'a share hostname appears in a c-box tunnel config', true);
   }
-  return row(n, 'pass', `${launchers.length} tunnel launchers; no share hostname in their configs or units`);
+  return held ? row(n, ...held) : row(n, 'pass', `${launchers.length} tunnel launchers; no share hostname in their configs or units`);
 }
 
 export const loadWords = (f = new URL('./error-words.txt', import.meta.url)) =>
