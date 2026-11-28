@@ -1,0 +1,23 @@
+# Card C3a-2, M10 (policy.no-secret-location-disclosure): words that would tell a reader where a credential is kept.
+# A public error text containing any of them fails the check. One word or phrase per line, matched case-insensitively.
+# Changing this list is a reviewed change (Codex review before merge).
+1password
+op://
+vault
+keychain
+keepass
+bitwarden
+lastpass
+dashlane
+password manager
+recovery code
+recovery key
+environment variable
+env var
+.env
+secret store
+secrets manager
+credential
+api key
+api token
+service token

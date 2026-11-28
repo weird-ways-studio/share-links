@@ -165,6 +165,8 @@ v5.1 section 12, M7-A1 to M7-A9), then Visit 3.
 ## Each deployment afterwards (about 3 minutes of taps, plus 2 to 5 minutes waiting)
 
 The agent sends the pull request link (an agent's pull request, kept up to date with `main` by the agent).
+Open it in **Safari, not the GitHub app**: paste the address into Safari's address bar, so the app does not capture
+the link (FROM MEMORY: the app does not show every merge option the web page does, including the bypass box).
 
 0. **First, reject older waiting runs (agent's reminder, you do it).** **Actions** -> filter **Status: Waiting** -> open
    each older `deploy` run -> **Review deployments** -> tick `share-production` -> **Reject**. Why: the workflow's
@@ -177,6 +179,10 @@ The agent sends the pull request link (an agent's pull request, kept up to date 
    carry a run link. If it says FAIL, or never comes, approve nothing and tell the agent.
 4. Open the run from that link; check it shows the same short id as step 2 -> **Review deployments** -> **Approve
    and deploy**. Approve no other run. The job's own approval gate refuses anything you did not approve and merge.
+5. **A tool-only change: reject its run instead.** When the agent says the merged change is a tool (for example the
+   checker), not the service, steps 3-4 do not apply: **Actions** -> the new `deploy` run -> **Review deployments** ->
+   tick `share-production` -> **Reject**. Why: nothing in the service changed, so nothing should be deployed; until
+   sitting 2 such a run fails closed anyway (the Cloudflare ids are not set).
 
 **When the workflow changes** (two pull requests, about 10 minutes): first the agent's pull request with the new
 reviewed copy (steps 1-2 above; approve no run for it), then your workflow-only pull request (Visit 2b steps 22-23),

@@ -1,12 +1,15 @@
-// Card C3a-1: the share-links checker, GitHub half. Read-only; no timer. Token from env GH_TOKEN (read per call by
-// the caller, e.g. `GH_TOKEN=$(...) node scripts/check-share.mjs`), never printed. Exit 0 PASS, 1 FAIL, 2 UNPROVEN.
+// Cards C3a-1 and C3a-2: the share-links checker, GitHub and Cloudflare halves. Read-only; no timer; files nothing.
+// Inputs from the environment, read per call by the caller and never printed: GH_TOKEN, and for the Cloudflare half
+// CF_DISCOVERY_TOKEN, CF_ACCOUNT_ID, GATE_WORKER_NAME, DASHBOARD_WORKER_NAME, SHARE_PHASE (inert | live).
+// Exit 0 PASS, 1 FAIL (an URGENT line names the rows the daily timer must file), 2 UNPROVEN.
 //   node scripts/check-share.mjs [--deny FILE] [--patterns FILE]
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAll, REPO } from './check/github.mjs';
+import { checkAll, redact, REPO } from './check/github.mjs';
+import { checkCloudflare, loadWords, parseShow, render } from './check/cloudflare.mjs';
 import { runStage } from './check/m7.mjs';
 
 // Anonymous fetch of main into a scratch bare repo, then the repo's own history scan on it.
@@ -20,12 +23,47 @@ export function realScan(extra = []) {
   return r.status === 0 ? { state: 'pass', detail: last } : r.status === 1 ? { state: 'fail', detail: last } : { state: 'not-run', detail: 'the scan did not run' };
 }
 
+// The tunnel inventory from the effective configuration: every systemd service of the system manager and this user's
+// manager that names cloudflared (merged unit and drop-ins, from `systemctl show`), and every running cloudflared
+// process. A process is resolved only through the inspected service it runs in (its cgroup names the unit); any other
+// cloudflared process is unresolved, because its environment is never read. Another user's manager is not inspected.
+export function collectLaunchers() {
+  const read = (p) => readFileSync(p, 'utf8'), self = process.getuid(), launchers = [], units = new Set();
+  let others = null;
+  try { if (readdirSync('/var/lib/systemd/linger').some((u) => u !== userInfo().username)) others = "another user's service manager is not inspected"; } catch { /* no linger entries */ }
+  for (const scope of [[], ['--user']]) {
+    const sc = (...a) => spawnSync('systemctl', [...scope, ...a], { encoding: 'utf8' });
+    const names = [...new Set(['list-unit-files', 'list-units'].flatMap((c) => (sc(c, '--all', '--type=service', '--no-legend', '--plain').stdout || '').split('\n').map((l) => l.split(/\s+/)[0]).filter((n) => n.endsWith('.service') && !n.includes('@.'))))];
+    const show = sc('show', '-p', 'Id,ExecStart,Environment,EnvironmentFiles,PassEnvironment,WorkingDirectory,Description,FragmentPath,DropInPaths', ...names);
+    if (show.status !== 0 || !names.length) { others ??= 'a service manager could not be read'; continue; }
+    for (const u of parseShow(show.stdout)) {
+      let texts;
+      try { texts = [u.FragmentPath, ...(u.DropInPaths || '').split(/\s+/)].filter(Boolean).map(read); } catch { texts = null; }
+      if (![u.Description, ...(texts || ['cloudflared']), ...u.exec.map((e) => e.exe)].some((x) => /cloudflared/.test(x || ''))) continue;
+      units.add(u.Id);
+      const cwd = /^\//.test(u.WorkingDirectory || '') ? u.WorkingDirectory : null;
+      if (!texts || !u.exec.length) launchers.push({ exe: 'unresolved', argv: [], env: [], cwd, texts: [] });
+      for (const e of u.exec) launchers.push({ exe: e.exe, argv: e.argv.slice(1), env: u.env, envFiles: u.envFiles, cwd, texts: texts || [] });
+    }
+  }
+  for (const pid of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+    let argv, uid, cg;
+    try { argv = read(`/proc/${pid}/cmdline`).split('\0').filter(Boolean); uid = Number(/^Uid:\s+(\d+)/m.exec(read(`/proc/${pid}/status`))[1]); cg = read(`/proc/${pid}/cgroup`); } catch { continue; }
+    if (basename(argv[0] || '') === 'systemd' && argv.includes('--user') && uid !== self) others = "another user's service manager is not inspected";
+    const unit = /\/([^/\s]+\.service)\s*$/m.exec(cg)?.[1];
+    if (basename(argv[0] || '') === 'cloudflared' && !units.has(unit)) launchers.push({ exe: 'unresolved', argv: [], env: [], cwd: null, texts: [] });
+  }
+  return { launchers, others, read };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2), extra = args.filter((a) => a.startsWith('--') || args[args.indexOf(a) - 1]?.startsWith('--'));
   const token = process.env.GH_TOKEN;
   if (!token) { console.error('share-links check: GH_TOKEN is not set'); process.exit(2); }
   const out = await checkAll({ token, scan: async () => realScan(extra) });
-  console.log(out.text);
+  const cf = await checkCloudflare({ env: process.env, words: loadWords(), tunnel: collectLaunchers });
+  const all = render([...out.rows, ...cf.rows], [token, ...cf.secrets], redact);
+  console.log(all.text);
   console.log((await runStage({ token })).text);
-  process.exit(out.exit);
+  process.exit(all.exit);
 }
