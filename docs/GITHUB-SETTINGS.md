@@ -166,6 +166,10 @@ v5.1 section 12, M7-A1 to M7-A9), then Visit 3.
 
 The agent sends the pull request link (an agent's pull request, kept up to date with `main` by the agent).
 
+0. **First, reject older waiting runs (agent's reminder, you do it).** **Actions** -> filter **Status: Waiting** -> open
+   each older `deploy` run -> **Review deployments** -> tick `share-production` -> **Reject**. Why: the workflow's
+   `concurrency` setting queues a new run behind any run still waiting, so an approved run would sit pending behind
+   the old one and you would approve nothing useful. Skip only when the list shows no waiting run. (FROM MEMORY.)
 1. **Never tap Update branch.** If the page says the branch is out of date, tell the agent and wait.
 2. **Files changed** (read the final version) -> **Approve** -> **Merge pull request** -> **Create a merge commit**.
    Note the short id in "benculbert merged commit `<id>` into main".
