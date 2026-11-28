@@ -299,3 +299,36 @@ Result: commits touching workflows 0; tip tree identical to `c2`'s; 26 commits b
 `52 commits, 98 trees, 137 blobs; PASS`. Re-run on the final `c2` tip before the real push (the tip will move).
 Wrangler dry run of the configs the workflow's step 6 writes (fake ids; `sandbox-run`, no network): both
 `Total Upload: 0.49 KiB`, `No bindings found.`
+
+## Expected GitHub commits in the history scan (plan ac2d3da0 v5 2.5.8), 2026-11-27
+
+`scripts/history-scan.mjs` lists a commit as `EXPECTED ... (web edit | web merge)` instead of failing it only when:
+exactly one author line whose address is exactly benculbert's no-reply address (id read from `gh api
+users/benculbert`); exactly one committer line `GitHub` with GitHub's no-reply address; exactly one signature header,
+and it is `gpgsig`; one parent (web edit) or two (web merge); and GitHub's GraphQL API, asked about that exact commit
+id with the agents' read access (`gh api graphql`), reports `signature.isValid` and `signature.wasSignedByGitHub`
+both `true`. Any error, `null` or non-boolean answer fails closed. Content rules still run on the whole commit; only
+those two addresses on those two lines are removed from the text they read.
+
+- Tests: `npm test` 133/133 (was 128; 5 new tests holding the refusal fixtures of 2.5.8).
+- Live reader: web-flow merge 01c00e0e2b on studio-os -> `{"isValid":true,"wasSignedByGitHub":true}`; agent commit
+  24075f9 on share-links -> `null` (unsigned); unknown id -> `null`.
+- Mutations (each safeguard removed in turn, history-scan tests re-run): 12 of 13 killed (isValid, wasSignedByGitHub,
+  strict `true`, author check, exact author, committer check, parent count, signature-header count/kind, content
+  scan on exempt commits, address removal limited to the two lines, exact commit id, throwing reader). Survivor:
+  dropping the `e === BEN_NOREPLY` test in the author-line rewrite -- equivalent, because the shape check already
+  requires the line to end in exactly that address, and the greedy match takes the last `<...>`; kept as a second
+  guard.
+- Residual (for review): the author name on a web commit is whatever benculbert's profile name is (today his
+  personal name), and it will be public in `main`'s history; the plan pins only the address.
+- Codex r1 (REVIEW-codex-C2-histscan-r1.md): 1 fix-now -- the old code cut the two addresses out of the text before
+  every rule, so a deny or secret rule matching inside them could not fire. Fixed: every rule reads the untouched
+  commit; only the email rule skips each exact address at its bracketed position on its own line. Regression
+  fixtures: deny and secret rules matching inside either address fail; the address repeated in the author name
+  fails. Mutants: the r1 code fails the new test; dropping the position test fails it; dropping the value test is
+  equivalent (at that position the email match is the address itself). Later #2 answered in the scan's header
+  comment ("web edit"/"web merge" name the parent count; GitHub's signature shows GitHub made the commit, not that
+  Ben was at a browser). `npm test` 134/134.
+- The builder's own scan then caught GitHub's no-reply address written in the scan's header comment (blob of
+  319d68e, never pushed); reworded, and the two unpushed commits were re-made as one (r1 reviewed 319d68e; the only
+  other difference is that comment line).

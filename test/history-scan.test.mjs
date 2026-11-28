@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scan, IDENTITY } from '../scripts/history-scan.mjs';
+import { scan, IDENTITY, BEN_NOREPLY, GITHUB_COMMITTER } from '../scripts/history-scan.mjs';
 
 const SCRIPT = new URL('../scripts/history-scan.mjs', import.meta.url).pathname;
 const ME = { name: 'weird-ways', email: 'weird.ways@proton.me' };
@@ -108,4 +108,88 @@ test('the command line exits 1 and never prints a planted value', () => {
   const clean = repo();
   const ok = execFileSync('node', [SCRIPT, '--repo', clean.path, ...['--deny', rules(clean.dir).denyFile, '--patterns', rules(clean.dir).patternsFile], 'refs/heads/main']).toString();
   assert.match(ok, /PASS/);
+});
+
+// Plan ac2d3da0 v5 2.5.8: commits GitHub itself makes for benculbert (web edit, web merge). Raw commits are built by
+// hand; `signature` stands in for GitHub's GraphQL answer, so each case says what GitHub would report.
+const GH = GITHUB_COMMITTER, BEN = `Ben <${BEN_NOREPLY}>`;
+const SIG = 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n wsBcBAABCAAQBQJnZm9vCRBK7hj4Ov3rIwAA\n -----END PGP SIGNATURE-----\n';
+function ghRepo({ author = BEN, committer = GH, parents = 1, sig = SIG, message = 'Create deploy.yml\n', files } = {}) {
+  const base = repo({ files: files ?? { 'README.md': 'hello\n' } });
+  const tree = base.git(['rev-parse', 'refs/heads/main^{tree}']);
+  const ps = [base.git(['rev-parse', 'refs/heads/main'])];
+  for (let i = 1; i < parents; i++) ps.push(base.git(['commit-tree', tree, '-p', ps[0], '-m', `side ${i}`], undefined,
+    { GIT_AUTHOR_NAME: ME.name, GIT_AUTHOR_EMAIL: ME.email, GIT_COMMITTER_NAME: ME.name, GIT_COMMITTER_EMAIL: ME.email }));
+  const raw = `tree ${tree}\n${ps.map((p) => `parent ${p}\n`).join('')}author ${author} 1700000000 +0000\n`
+    + `committer ${committer} 1700000000 +0000\n${sig}\n${message}`;
+  const id = base.git(['hash-object', '-t', 'commit', '-w', '--stdin'], raw);
+  base.git(['update-ref', 'refs/heads/main', id]);
+  return { ...base, id };
+}
+const GOOD = { isValid: true, wasSignedByGitHub: true };
+const ghRun = (r, answer = GOOD, opts = {}) => { const asked = []; const res = scan({ repo: r.path, refs: ['refs/heads/main'], ...rules(r.dir, opts),
+  signature: (oid) => { asked.push(oid); return typeof answer === 'function' ? answer(oid) : answer; } }); return { ...res, asked }; };
+const ghFails = (r, re, answer, opts) => { const { found } = ghRun(r, answer, opts); assert.ok(found.some((f) => re.test(f)), `expected ${re}, got ${JSON.stringify(found)}`); };
+
+test('expected: a GitHub web edit and a web merge with GitHub\'s own valid signature are listed, not failed', () => {
+  const edit = ghRepo(), e = ghRun(edit);
+  assert.deepEqual(e.found, []);
+  assert.deepEqual(e.asked, [edit.id]); // asked about that exact commit id, and only it
+  assert.ok(e.expected.length === 1 && /expected GitHub commit \(web edit\)/.test(e.expected[0]));
+  const merge = ghRepo({ parents: 2, message: 'Merge pull request #2 from weird-ways-studio/c2-pr\n\nC2\n' }), m = ghRun(merge);
+  assert.deepEqual(m.found, []);
+  assert.match(m.expected[0], /\(web merge\)/);
+  assert.equal(BEN_NOREPLY, ['7467063+benculbert', 'users.noreply.github.com'].join('@'));
+  assert.equal(GH, `GitHub <${['noreply', 'github.com'].join('@')}>`);
+});
+
+test('refused: GitHub evidence missing, invalid, or not GitHub\'s own signature', () => {
+  ghFails(ghRepo(), /without GitHub's own valid signature/, null); // not on GitHub, unreadable, or a local signature
+  ghFails(ghRepo(), /author is not/, null);
+  ghFails(ghRepo(), /signature or merge tag header/, null);
+  ghFails(ghRepo(), /without GitHub's own valid signature/, { isValid: false, wasSignedByGitHub: true });
+  ghFails(ghRepo(), /without GitHub's own valid signature/, { isValid: true, wasSignedByGitHub: false });
+  ghFails(ghRepo(), /without GitHub's own valid signature/, { isValid: 'true', wasSignedByGitHub: 'true' });
+  ghFails(ghRepo(), /without GitHub's own valid signature/, () => { throw new Error('network'); });
+});
+
+test('refused: the wrong identities, whatever GitHub says about the signature', () => {
+  const personal = `Ben <${['someone', 'example.org'].join('@')}>`;
+  ghFails(ghRepo({ author: personal }), /author is not/); // personal email, GitHub committer, valid signature
+  ghFails(ghRepo({ author: personal }), /email address at commit/);
+  ghFails(ghRepo({ author: `Ben <${['8888888+someoneelse', 'users.noreply.github.com'].join('@')}>` }), /author is not/);
+  ghFails(ghRepo({ author: `Ben <x${BEN_NOREPLY}>` }), /author is not/); // exact string, not a pattern
+  ghFails(ghRepo({ author: IDENTITY }), /signature or merge tag header/); // GitHub committer, non-Ben author
+  ghFails(ghRepo({ committer: `Github <${['noreply', 'github.com'].join('@')}>` }), /committer is not/);
+  ghFails(ghRepo({ committer: IDENTITY }), /signature or merge tag header/);
+  ghFails(ghRepo({ author: `${['someone', 'example.org'].join('@')} <${BEN_NOREPLY}>` }), /email address at commit \w+ line 3/); // other address in the name
+});
+
+test('refused: the wrong shape -- three parents, no parent, no or extra signature headers', () => {
+  ghFails(ghRepo({ parents: 3 }), /author is not/);
+  const bare = repo(); const tree = bare.git(['rev-parse', 'refs/heads/main^{tree}']);
+  bare.git(['update-ref', 'refs/heads/main', bare.git(['hash-object', '-t', 'commit', '-w', '--stdin'],
+    `tree ${tree}\nauthor ${BEN} 1700000000 +0000\ncommitter ${GH} 1700000000 +0000\n${SIG}\nroot\n`)]);
+  ghFails(bare, /author is not/);
+  ghFails(ghRepo({ sig: '' }), /author is not/);
+  ghFails(ghRepo({ sig: SIG.replace('gpgsig ', 'gpgsig-sha256 ') }), /signature or merge tag header/);
+  ghFails(ghRepo({ sig: SIG + 'mergetag object 0\n' }), /signature or merge tag header/);
+});
+
+test('refused: an exempt commit never exempts content', () => {
+  ghFails(ghRepo({ message: `Create deploy.yml\n\n${SECRET}\n` }), /secret: GitHub token at commit/);
+  ghFails(ghRepo({ message: `Create ${DENIED}\n` }), /denied identifier #1 at commit/);
+  ghFails(ghRepo({ message: `Create\n\nCo-authored-by: x <${BEN_NOREPLY}>\n` }), /email address at commit/); // allowed only on the author line
+  ghFails(ghRepo({ message: `Create\n\nfrom ${['noreply', 'github.com'].join('@')}\n` }), /email address at commit/);
+  ghFails(ghRepo({ files: { 'a.md': `see ${UUID}\n` } }), /uuid at blob/);
+  ghFails(ghRepo({ author: `${DENIED} <${BEN_NOREPLY}>` }), /denied identifier #1 at commit \w+ line 3/);
+});
+
+test('refused: a deny rule or secret pattern matching inside either allowed address still fires (Codex r1 #1)', () => {
+  ghFails(ghRepo(), /denied identifier #1 at commit \w+ line 3/, GOOD, { deny: `${BEN_NOREPLY.split('@')[0]}\n` });
+  ghFails(ghRepo(), /denied identifier #1 at commit \w+ line 4/, GOOD, { deny: `${['noreply', 'github'].join('@')}\n` });
+  ghFails(ghRepo(), /secret: planted at commit \w+ line 3/, GOOD, { patterns: 'planted|benculbert@users\n' });
+  ghFails(ghRepo(), /secret: planted at commit \w+ line 4/, GOOD, { patterns: 'planted|noreply@github\n' });
+  ghFails(ghRepo({ author: `${BEN_NOREPLY} <${BEN_NOREPLY}>` }), /email address at commit \w+ line 3/); // only the bracketed one
+  assert.deepEqual(ghRun(ghRepo()).found, []); // and with ordinary rules the same commit passes
 });

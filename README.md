@@ -38,7 +38,10 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
 - `src/inert.mjs` -- card C2: the inert Worker both Workers run until C7.
 - `scripts/history-scan.mjs` (`npm run scan-history -- refs/heads/main refs/heads/c2`) -- card C2: fails on any
   personal identity, email, secret, denied studio identifier or id shape in everything a push of those refs
-  publishes. Deny list: studio-os `hooks/public-repo-deny/share-links.txt` (private).
+  publishes. Deny list: studio-os `hooks/public-repo-deny/share-links.txt` (private). Commits GitHub itself makes
+  for benculbert (web edits, web merges) are listed as `EXPECTED`, not failed, only with his exact no-reply address,
+  committer `GitHub`, and GitHub's GraphQL `isValid` and `wasSignedByGitHub` both true for that commit id (read
+  with `gh`; unreadable means FAIL); their content is still scanned (plan ac2d3da0 v5 2.5.8).
 - `scripts/bench-digest.mjs` (`npm run bench`) -- local CPU cost of the digest check (not Workers evidence).
 
 ## Rules for this repo
