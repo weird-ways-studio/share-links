@@ -332,3 +332,4 @@ those two addresses on those two lines are removed from the text they read.
 - The builder's own scan then caught GitHub's no-reply address written in the scan's header comment (blob of
   319d68e, never pushed); reworded, and the two unpushed commits were re-made as one (r1 reviewed 319d68e; the only
   other difference is that comment line).
+- Codex r2 (narrowed, REVIEW-codex-C2-histscan-r2.md): r1 #1 resolved, no new findings, 0 fix-now: "Ready to ask Ben to merge C2 (history-scan part): yes". Rounds: r1 1 fix-now + 1 later, r2 0.
