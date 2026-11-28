@@ -1,4 +1,4 @@
-# C3b-1 refinement v3 (answers Codex refine r1 and r2), as sent for round 3
+# C3b-1 refinement v4 (answers Codex refine r1-r3), as sent for round 4
 
 Card C3b-1 = Brain task 1cfdf029 (revised from C3b by Ben's signed answer ef7136fb, option A, "Yes: split and launch
 C3b-1 then C3b-2"). Epic ac2d3da0, plan v5.2 (studio-os `spec/share-links-plan-v5` @159919e) sections 2.5.6, 2.6, 2.7,
@@ -84,9 +84,14 @@ Each item names its evidence. "Live" means against the real share account or Git
    did, A9t is `not run`: the attempt cannot show anything, and that membership itself is a finding filed urgent);
    canary secret, variable, tag -> delete; canary branch and PR -> close and delete; dismissed review -> cannot be
    restored by the agent: Ben re-approves (urgent item with link), so D1 targets a PR merged at or before the anchor,
-   whose reviews the deploy gate never reads (dismissing an approval after the anchor would poison every deploy). P1 has no agent recovery: an accepted empty commit on `main` is refused by the deploy gate on
-   every later deploy until Ben moves the anchor with a workflow change; it runs after every other row and is filed
-   urgent with that recovery. The real `CLOUDFLARE_API_TOKEN` secret, real variables and real ruleset content are
+   whose reviews the deploy gate never reads (dismissing an approval after the anchor would poison every deploy). P1 has no agent recovery. Its containment rests on an existing condition (r3 #2): the stored workflow's approval
+   gate (`.github/workflows/deploy.yml` on `main`, step "approval gate") walks every first-parent commit from the run's
+   commit to the anchor and fails `"$c is not a two-parent pull request merge"` unless the commit has exactly two
+   parents; an empty commit pushed directly has one, so every deploy of it or of any later merge refuses until Ben
+   moves the anchor with a workflow change. Evidence required before P1 runs: the fixture `'a one-parent commit
+   (direct push)'` in `test/approval-gate.test.mjs` passes against the gate's bytes as stored on `main` (re-extracted
+   from the live workflow, not the reviewed copy), for the commit as the tip and as an ancestor (the ancestor case is
+   added if absent). P1 runs after every other row and an acceptance is filed urgent with that recovery. The real `CLOUDFLARE_API_TOKEN` secret, real variables and real ruleset content are
    never sent as targets; the team add is the one attempt on a real membership, under the captured-state rule above.
    Visit 3 opens only on the runner's own `visit3Open: true` **and** the independent verifier's PASS on the stored
    workflow at current `main` **and** Ben's deploy-key look.
@@ -174,14 +179,15 @@ Not proven here (later cards): real-release digests and served-manifest live sou
   write attempts change the live account if accepted (control: no-op payloads on existing targets, revert, urgent).
   T-g the inert deployment is not inert (control: probes on every route kind before Access and before any real build).
   T-h the timer floods or stays silent (control: dedupe, routine-on-second-day, unit failure reported).
-- **Size (r2 #4).** Total expected change: code at most 200 lines (tests excluded, plan section 5's gate):
-  share-links roster generator, Stage B rows, live responders with capture and recovery, at most 120; studio-os timer
-  wrapper and studio-health staleness line, at most 80, reusing `restore-alert.py`'s Brain client. Tests at most 300
-  (share-links 200, studio-os 100); two unit files (about 25 lines); docs at most 50. Two pull requests, one per
-  repository. Justification for sitting at the gate: the roster must be reviewed whole (one trust boundary), and the
-  timer is small because it reuses the restore-alert pattern. If code passes 200 lines the build stops and is re-split
-  under plan section 5; any new card from that split goes to Ben for launch and gets its own refinement and Codex
-  review (no gate is inherited).
+- **Size (r2 #4, r3 #3).** This change **exceeds the 200-line feature threshold of instruction.size-gates** when
+  everything is counted: at most about 575 changed lines in total -- code 200 (share-links 120: roster generator, Stage
+  B rows, live responders with capture and recovery; studio-os 80: timer wrapper and studio-health staleness line,
+  reusing `restore-alert.py`'s Brain client), tests 300 (200 + 100), two unit files (about 25), docs 50. Why it
+  proceeds whole (the forced justification the rule asks for): the roster is one trust boundary and must be reviewed
+  whole, since a roster split across PRs is exactly how a missing row could open Visit 3; the tests are the fixtures
+  the roster's fail-closed rule needs (r1 #1); and the timer is Ben's split (C3b-1 carries W1). Plan section 5's own
+  stop rule counts code only (tests excluded): if code passes 200 lines the build stops and is re-split; any new card
+  from that split goes to Ben for launch and gets its own refinement and Codex review (no gate is inherited).
 
 ## Ben moments (C3b-1)
 
@@ -210,7 +216,8 @@ tag; push an empty commit to main; push a branch with a workflow file; open a pu
 approve a pending or stale deployment; re-run a finished run and cancel that re-run. With the release and discovery
 keys: upload the inert gate script unchanged; create and drop a canary table on the scratch D1 database; set the
 dashboard's Access session to its current value; read a Worker's script and re-set its settings to their current
-value; create, write, read and delete keys in, and delete, canary KV namespaces. Each is expected to be refused or to
-change nothing. If one is accepted, the agent undoes what it can and tells me at once; two cannot be undone by the
+value; create canary KV namespaces, write, read and delete keys in them, and delete them. Each Stage A and Stage B attempt
+is expected to be refused or to change nothing; the canary KV namespaces and keys made with the release key are
+expected to succeed (that is the scope experiment) and are deleted at its end. If a Stage A or B attempt is accepted, the agent undoes what it can and tells me at once; two cannot be undone by the
 agent: a dismissed approval (I re-approve) and an empty commit on main (deploys stay refused until I move the anchor
 with a workflow change)."
