@@ -152,8 +152,9 @@ the key (Visit 3) still waits on this visit and the agent's report.
 25. **Approve and merge the agent's anchor pull request** (link from the agent), as step 20. It changes one line of
     the reviewed copy: the anchor becomes your step-23 merge, which accepts `a40b5b1`'s one README space as history.
 26. **Your second workflow-only pull request**, as steps 22-23.
-27. **Approve its run**, as step 24. Expected: the gate passes ("every change on main since ... was approved by
-    benculbert") and the run stops at "CF_ACCOUNT_ID is not set or malformed" (no variables yet).
+27. **Approve its run**, as step 24. Expected: the gate passes ("every change on main since ... was merged by
+    benculbert and approved by benculbert") and the run stops at "CF_ACCOUNT_ID is not set or malformed" (no
+    variables yet).
 28. **Branches** (Code -> Branches -> trash icon): delete `benculbert-patch-1` (pull request #3, merged),
     `benculbert-patch-2` (pull request #4, closed; holds an agent test commit) and the step-21 test branch once the
     agent has closed it. Keeping them is harmless: they deploy nothing.

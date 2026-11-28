@@ -1,8 +1,8 @@
-// RCA 9eb56fd4 (plan v5.1 section 12): the deploy job's approval gate (step 7), run here in bash exactly as written,
-// against a fake GitHub API. The gate refuses unless every first-parent merge on main since the anchor is a pull
-// request whose head benculbert approved (his latest decisive review, at that exact head), or is benculbert's own
-// pull request that changes only .github/workflows/deploy.yml to the reviewed copy; and the commit being deployed was
-// merged by benculbert. Each refusal fixture breaks one condition. Ids are built in code (history scan rule e).
+// RCA 9eb56fd4 (plan v5.1 section 12): the deploy job's approval gate (step 6), run here in bash exactly as written,
+// against a fake GitHub API. The gate refuses unless every first-parent merge on main since the anchor was merged by
+// benculbert and is a pull request whose head he approved (his latest decisive review, at that exact head), or is his
+// own pull request that changes only .github/workflows/deploy.yml to the reviewed copy. Each refusal fixture breaks
+// one condition. Ids are built in code (history scan rule e).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
