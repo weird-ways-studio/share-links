@@ -1,4 +1,4 @@
-# C6 refinement -- the release publisher (v4, after Codex r3; not built)
+# C6 refinement -- the release publisher (v5, after Codex r4; the v5 changes are UNREVIEWED; not built)
 
 Card C6, Brain task 6753bda2 (kind: build), epic ac2d3da0 (studio share links). Launched by Ben's plan approvals (L2
 for plan v5, then the C3b split ef7136fb); plan order C3b-1, C3b-2, C4, C5, **C6**, C7, C8. Refined early, on
@@ -12,6 +12,11 @@ Refined against: share-links `main` @06afbd9; studio-os `main` @7bb5402; plan
 
 Fact labels as in the plan: **DOCS** (provider documentation; live behaviour still proven by the named card),
 **VERIFIED** (checked this session on the c-box, read only), **FROM MEMORY** (not checked).
+
+**v5 changes (Codex r4: 2 fix-now; UNREVIEWED -- round 4 was the last round the studio rule allows on this
+submission, so these two fixes await the owner's decision on a narrowed round 5; answers in "r4 answers"):** a
+republish is a reset transaction whose preimage is `absent`; in the checker, an established mismatch takes precedence
+over any unreadable part of the same observation.
 
 **v4 changes (Codex r3: 3 fix-now; answers in "r3 answers"):** every transaction records its exact preimage (including
 "absent" for the first publish); the record keeps the full trusted prior state, not only its pointer bytes; the
@@ -120,7 +125,9 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
       previous:{version,files,commit}|null}` from the local frozen files, the version ledger and the committed record
       only (never from KV) and write it into the record as `pending` = `{state, preimage, started}` (atomic write then
       rename) **before** the PUT, where `preimage` is the committed pointer bytes, or `absent` for an app's first
-      publish. Reconcile needs nothing from the original invocation.
+      publish and for a republish (item 9: an authorized reset transaction after a namespace deletion, which keeps the
+      trusted committed state and never takes anything from KV). Ordinary publishes and rollbacks always carry the
+      committed bytes, so for them an unexpected absence is still refused. Reconcile needs nothing from the original invocation.
    3. **Commit:** PUT the pointer bytes; read back (same deadline). Equal -> in one atomic record write: `prior` := the
       whole old committed state (pointer and both trusted snapshots; null on a first publish), `committed` :=
       `pending.state`, `pending` := null, `completed` := now. Because `committed` is still the old state until this
@@ -136,8 +143,8 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
    **Terminal results** of every run: `completed`; `refused <reason>`; `upload-uncertain` (no pointer write);
    `pointer-uncertain` (`pending` set). Evidence: fake-KV tests with a failure injected at every step and stale reads:
    no pointer write after any upload failure; a successful PUT with a lost response, a failed read-back and a death
-   before the record update each reconcile -- including on an app's first publish (death before the first PUT; a
-   successful first PUT followed by a cached negative read) -- on rerun with no arguments beyond the app, to the same complete record, a
+   before the record update each reconcile -- including on an app's first publish and on a republish (death before the
+   PUT; a successful PUT followed by a cached negative read) -- on rerun with no arguments beyond the app, to the same complete record, a
    passing item-10 comparison over the fake, and a usable rollback; a planted foreign pointer (including the same
    version with a lower `seq`, or a different `previous`) is refused; the published state is served by the real
    `createServe` over the eventually-consistent fake with no mixed release (C1b's randomized M3 test, now driven by the
@@ -220,10 +227,13 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
       a lower or higher `seq`, a different `previous` or `current` even when the selected release still matches), any
       file or byte not equal to the trusted snapshot of the state and version claimed, `pending` older than 30
       minutes ("stale publish transaction"), and a `prior` or fallback observation past its window.
-    - **The one routine exception:** an `unreadable` observation (the route or an asset answered non-200, or did not
+    - **Established mismatches come first:** the route's pointer and file map, and every asset that did answer 200, are
+      judged by the rule above even when other parts of the same observation are unreadable; an unknown pointer, a
+      differing file map, or a readable byte mismatch is urgent at once regardless of what else could not be read.
+    - **The one routine exception:** where missing answers prevent establishing any mismatch, an `unreadable` observation (the route or an asset answered non-200, or did not
       answer) is no observation of content: it is never hashed as release bytes, never accepted, and is reported
       non-clean under the C3b-1 timer's rule (routine on its second consecutive day). It is not a state, so it cannot
-      hide a mismatch: the next readable observation is judged by the rule above.
+      hide a mismatch that the readable parts already show.
     The comparison never skips; M3's own two-minute measurement (C7) is separate and starts at `completed`. Rejected
     alternatives: (b) a narrower read-only KV key -- a new credential, Ben's call (instruction.credential-vault-tier),
     and it reads the central store, not what is served; (c) the checker using the release key -- a new, unattended
@@ -235,7 +245,8 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
     file set; a foreign `{current:X, previous:A, seq:10}` that still selects A), r3's (the checker between the pointer
     PUT and local completion seeing the pending pointer select its previous, accepted, and after 30 minutes, urgent;
     publish A -> publish B -> rollback to A: an exact stale B pointer with B's trusted bytes is `propagating`, altered B
-    bytes fail at once, B still selected after 10 minutes fails), and a checker run immediately after `completed`. C7 wires it into the checker (dated note added to C7 f4671293 at this card's close).
+    bytes fail at once, B still selected after 10 minutes fails), r4's (a foreign pointer with one asset answering 503;
+    a readable byte mismatch with another asset answering 503: both urgent), and a checker run immediately after `completed`. C7 wires it into the checker (dated note added to C7 f4671293 at this card's close).
 11. **The "hello" app. [C6b]** `apps/hello/`: `index.html`, `app.js`, `style.css`, `version.txt`, a small PNG -- shows its
     committed version and a tap counter in `localStorage`; relative paths only; passes item 2; served by `createServe`
     over the fake after a fixture publish, it makes no request outside `/a/hello/v/<version>/` (Playwright, one engine,
@@ -408,6 +419,15 @@ previous, bounded at 30 minutes; the `unreadable` routine exception stated with 
 Measures aligned. 3 (new, fix-now: rollback discards prior data) -> item 4 step 3 and item 7: `prior` is the whole old
 state with both trusted snapshots, written in the same atomic record write as `committed`, recoverable on reconcile;
 the publish A -> B -> rollback A fixture.
+
+## r4 answers (REVIEW-codex-C6-refine-r4.md; UNREVIEWED)
+
+1 (fix-now: interrupted republish has the wrong preimage) -> item 4 step 2: a republish's preimage is `absent` (a reset
+transaction keeping the trusted committed state); ordinary transactions keep the committed bytes, so unexpected absence
+still refuses; fixtures extended to a republish (death before the PUT; a successful PUT then a cached negative read).
+2 (fix-now: unreadable content can suppress an observable mismatch) -> item 10: established mismatches from the
+readable parts (pointer, file map, any asset that answered) are urgent first; the routine exception applies only where
+missing answers prevent establishing a mismatch; fixtures for both r4 counterexamples.
 
 ## Builder deviations from the card
 
