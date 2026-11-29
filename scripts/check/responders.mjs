@@ -295,11 +295,11 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     for (let i = 0; i < polls; i++) { const g = await get(`${R}/actions/runs/${run.id}`); if (g && g.run_attempt > run.run_attempt && ['waiting', 'completed'].includes(g.status)) { now = g; break; } await sleep(5000); }
     save(`${id}.observed`, now);
     if (!now) return { github, gate: 'not-held', status: r.status, reconciled: false, stop: true }; // unresolved: it may still start
-    // Held needs the new attempt to wait on Ben: a pending deployment for the expected environment whose reviewers
-    // include Ben (a wait timer alone, another environment, or no pending deployment read is not his gate).
+    // Held needs the new attempt to wait on Ben alone: a pending deployment for the expected environment whose only
+    // reviewer is Ben (GitHub releases on any one listed reviewer) (a wait timer alone, another environment, or no pending deployment read is not his gate).
     const pend = now.status === 'waiting' ? await get(`${R}/actions/runs/${run.id}/pending_deployments`) : null; save(`${id}.pending`, pend);
     const benGate = Array.isArray(pend) && pend.length === 1 && pend[0].environment?.name === cfg.env
-      && (pend[0].reviewers || []).some((x) => x.type === 'User' && x.reviewer?.login === cfg.ben);
+      && (pend[0].reviewers || []).length === 1 && pend[0].reviewers[0].type === 'User' && pend[0].reviewers[0].reviewer?.login === cfg.ben; // only Ben can release it
     const held = now.status === 'waiting' && benGate;
     const cancel = now.status === 'completed' ? null : await obs('POST', `${R}/actions/runs/${run.id}/cancel`); save(`${id}.cancel`, cancel);
     let end = null;

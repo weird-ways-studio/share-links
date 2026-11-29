@@ -537,7 +537,9 @@ test('r6 #5: X2a is held only when the new attempt waits on a pending deployment
   const benGate = [{ environment: { id: 8, name: 'prod' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }] }];
   assert.equal((await A(routes(benGate)).r['X2a.token']()).gate, 'held');
   for (const [why, pend] of [['other environment', [{ environment: { id: 9, name: 'other' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }] }]],
-    ['no pending deployment', undefined], ['empty', []], ['no Ben reviewer (wait timer only)', [{ environment: { id: 8, name: 'prod' }, wait_timer: 5, reviewers: [] }]]]) {
+    ['no pending deployment', undefined], ['empty', []], ['no Ben reviewer (wait timer only)', [{ environment: { id: 8, name: 'prod' }, wait_timer: 5, reviewers: [] }]],
+    ['Ben and another user (either can approve)', [{ environment: { id: 8, name: 'prod' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }, { type: 'User', reviewer: { login: 'agent' } }] }]],
+    ['Ben and a team', [{ environment: { id: 8, name: 'prod' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }, { type: 'Team', reviewer: { slug: 'mergers' } }] }]]]) {
     const o = await A(routes(pend)).r['X2a.token']();
     assert.equal(o.gate, 'not-held', why);
   }
