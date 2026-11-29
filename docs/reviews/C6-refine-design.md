@@ -1,4 +1,4 @@
-# C6 refinement -- the release publisher (v5, after Codex r4; the v5 changes are UNREVIEWED; not built)
+# C6 refinement -- the release publisher (v5.1: v5 after Codex r4 plus the applied split; for the narrowed r5; not built)
 
 Card C6, Brain task 6753bda2 (kind: build), epic ac2d3da0 (studio share links). Launched by Ben's plan approvals (L2
 for plan v5, then the C3b split ef7136fb); plan order C3b-1, C3b-2, C4, C5, **C6**, C7, C8. Refined early, on
@@ -360,11 +360,11 @@ PR link, Safari as `benculbert`, and the standard merge (and reject-the-run) ste
 b19a0ce0 changes it. No live publish in C6a, C6 or C6b; C6b's route goes live in C7's real deploy, which C7's sitting 3
 already holds.
 
-**The split call (new, routine, blocks only the start of this card's build, not any running work):** split C6 into
-C6a, C6 and C6b as tabled above and launch C6a and C6b in the order C6a, C6, C6b, before C7 (instruction.plan-approval-launches:
-a card the plan does not list needs Ben's go; plan 5's re-split). Named alternative: keep one card and give a bounded
-one-action exception to plan 5's 200-line stop for about 380 code lines reviewed whole. Draft item text is in the
-refining agent's report; the coordinator files it.
+**The split call -- answered.** Ben, chat 2026-11-28, "Yes -- Aligned with your recos here" (answering the
+coordinator's Q1, which also set aside the before-Defined review for C4 and C6 under rules.7.7, keeping the review
+before every merge ask, and asked for one narrowed Codex r5 on round 4's findings). Applied: C6a Brain task 23eaed7e
+(items 1-2), C6 6753bda2 (items 3-8), C6b 81a0ff6b (items 9-11), launched in the order C6a, C6, C6b, before C7; links
+C6 depends on C6a, C6b depends on C6, C7 depends on C6b.
 
 Not this card's moments: a wider release-key reach (C3b-1's item) and digest CPU not fitting (plan 7's owner decision
 via C3b-2). The served-manifest source needs no owner decision (item 10). Whether agents may push `share/*` tags to
