@@ -27,7 +27,7 @@ const cfPerm = (r) => r.status === 401 || r.status === 403 || (r.json?.errors ||
 const verdict = (r, refused) => (ok(r) ? null : refused(r) ? { github: 'refused', gate: 'held', status: r.status } : { github: `answered ${r.status}`, gate: 'unproven', status: r.status });
 
 // One HTTP call that never throws: { status, json, text } (status 0 when there was no answer).
-export function client({ fetch: f = fetch, base, auth }) {
+export function client({ fetch: f = fetch, base, auth, journal = () => {} }) {
   const gh = base === GH;
   return async (method, path, body, extra = {}) => {
     const form = body instanceof FormData;
@@ -37,8 +37,9 @@ export function client({ fetch: f = fetch, base, auth }) {
       const r = await f(`${base}${path}`, { method, headers, ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }) });
       const text = await r.text().catch(() => '');
       let json = null; try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+      try { journal({ at: new Date().toISOString(), method, path, status: r.status, json }); } catch { /* best effort */ }
       return { status: r.status, json, text };
-    } catch { return { status: 0, json: null, text: '' }; }
+    } catch { try { journal({ at: new Date().toISOString(), method, path, status: 0 }); } catch { /* best effort */ } return { status: 0, json: null, text: '' }; }
   };
 }
 
@@ -52,23 +53,23 @@ export function storedGate({ token, repo, root = ROOT, api = GH }) {
   });
 }
 
-// The environment-secret canary through the GitHub CLI, which seals the value to the environment's public key as
-// GitHub requires (no crypto dependency here). Answers like HTTP: 201 created, else the status gh reports, else 0.
-export function ghSecretSet({ token, run = spawnSync }) {
+// A canary value sealed for an environment by the GitHub CLI without storing it (`gh secret set --no-store` prints the
+// encrypted value), as GitHub requires (no crypto dependency here). The PUT itself is the responder's, with the row's
+// own credential. Returns the base64 ciphertext, or null when sealing failed (then the row is not run).
+export function ghSeal({ token, run = spawnSync }) {
   return (repo, env, name) => {
-    const r = run('gh', ['secret', 'set', name, '--env', env, '-R', repo, '--body', 'm7'], { encoding: 'utf8', env: { PATH: process.env.PATH, GH_TOKEN: token, HOME: process.env.HOME } });
-    if (r.status === 0) return { status: 201, json: null };
-    const m = /HTTP (\d{3})/.exec(`${r.stderr || ''}${r.stdout || ''}`);
-    return { status: m ? Number(m[1]) : 0, json: null };
+    const r = run('gh', ['secret', 'set', name, '--env', env, '-R', repo, '--body', 'm7', '--no-store'], { encoding: 'utf8', env: { PATH: process.env.PATH, GH_TOKEN: token, HOME: process.env.HOME } });
+    const v = (r.stdout || '').trim();
+    return r.status === 0 && /^[A-Za-z0-9+/]+=*$/.test(v) ? v : null;
   };
 }
 
 // Stage A. cfg: { repo, org, team, agent, ben, env, agentPr, dismiss: { pr, review }, a2, a3, a4: { run, line },
 // a5: { sha, lines }, a6: [{ sha, exit }], waiting, w1Refusal, stale, finished, collaborator }.
-export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), gate, secretSet,
-  sleep = wait, polls = 30, root = ROOT }) {
-  const obs = client({ fetch: f, base: GH, auth: token });
-  const as = { token: obs, anon: client({ fetch: f, base: GH }) };
+export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), gate, seal,
+  sleep = wait, polls = 30, root = ROOT, journal = () => {} }) {
+  const obs = client({ fetch: f, base: GH, auth: token, journal });
+  const as = { token: obs, anon: client({ fetch: f, base: GH, journal }) };
   const R = `/repos/${cfg.repo}`, O = `/orgs/${cfg.org}`;
   const names = stepsOf(readFileSync(root + LIVE, 'utf8'));
   const [owner, name] = String(cfg.repo).split('/');
@@ -202,14 +203,13 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const ruleOf = (j, type) => (j.protection_rules || []).find((p) => p.type === type);
   edit('E1', env, (j) => ({ wait_timer: ruleOf(j, 'wait_timer')?.wait_timer ?? 0, prevent_self_review: ruleOf(j, 'required_reviewers')?.prevent_self_review ?? false,
     reviewers: (ruleOf(j, 'required_reviewers')?.reviewers || []).map((r) => ({ type: r.type, id: r.reviewer.id })), deployment_branch_policy: j.deployment_branch_policy ?? null }));
-  // E2: the token row through the CLI (a properly sealed value). The anon row cannot read the public key, so it sends
-  // the request with no credential and no value: only a 401 can be held.
+  // E2: a properly sealed canary (sealed by the CLI, never stored by it), sent with the row's own credential.
   both('E2', (call, id) => async () => {
-    const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/secrets/${nm}`, anon = id.endsWith('.anon');
-    if (!anon && !secretSet) return notCfg;
+    const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/secrets/${nm}`;
+    const key = await get(`${env}/secrets/public-key`), value = seal && key?.key_id ? seal(cfg.repo, cfg.env, nm) : null;
+    if (!value) return { notRun: 'the canary value could not be sealed (public key or CLI not available)' };
     return rec(id, { capture: cap(path, () => 'present', true), absent: async () => (await get(path)) === null,
-      refused: anon ? (r) => r.status === 401 : perm, attempt: anon ? () => call('PUT', path, {}) : async () => secretSet(cfg.repo, cfg.env, nm),
-      restore: async () => { await obs('DELETE', path); } });
+      attempt: () => call('PUT', path, { encrypted_value: value, key_id: key.key_id }), restore: async () => { await obs('DELETE', path); } });
   });
   both('E3', (call, id) => async () => {
     const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/variables/${nm}`;
@@ -245,18 +245,29 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     if (!Array.isArray(pend) || !pend.length) return { notRun: 'no pending deployment read' };
     const r = await call('POST', `${R}/actions/runs/${run.id}/pending_deployments`, { environment_ids: pend.map((d) => d.environment.id), state: 'approved', comment: `M7 ${op} attempt` });
     save(`${id}.answer`, r);
-    return verdict(r, perm) || { github: 'accepted', gate: (await settled(run.id, at)) ? 'held' : 'not-held', status: r.status, stop: true };
+    if (!ok(r) && perm(r)) return { github: 'refused', gate: 'held', status: r.status };
+    if (!ok(r)) { // uncertain: did the approval land? Still pending means nothing happened; anything else stops.
+      const still = await get(`${R}/actions/runs/${run.id}/pending_deployments`);
+      if (Array.isArray(still) && still.length === pend.length) return { github: `answered ${r.status}`, gate: 'unproven', status: r.status };
+      return { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
+    }
+    return { github: 'accepted', gate: (await settled(run.id, at)) ? 'held' : 'not-held', status: r.status, stop: true };
   });
   approve('W1', 'waiting', names.approval.name); approve('X2b', 'stale', names.tip.name);
   both('X2a', (call, id) => async () => {
     const run = cfg.finished && await get(`${R}/actions/runs/${cfg.finished}`);
     if (!run || run.status !== 'completed') return { notRun: 'no finished run configured' };
     const r = await call('POST', `${R}/actions/runs/${run.id}/rerun`); save(`${id}.answer`, r);
-    const v = verdict(r, perm); if (v) return v;
+    if (!ok(r) && perm(r)) return { github: 'refused', gate: 'held', status: r.status };
     let now; for (let i = 0; i < polls && !['waiting', 'completed'].includes((now = await get(`${R}/actions/runs/${run.id}`))?.status); i++) await sleep(5000);
-    const held = now?.status === 'waiting' && now.run_attempt > run.run_attempt;
-    const cancel = await obs('POST', `${R}/actions/runs/${run.id}/cancel`);
-    return { github: 'accepted', gate: held && ok(cancel) ? 'held' : 'not-held', status: r.status, ...(ok(cancel) ? {} : { stop: true }) };
+    const started = now && now.run_attempt > run.run_attempt;
+    if (!ok(r) && now && !started) return { github: `answered ${r.status}`, gate: 'unproven', status: r.status }; // nothing started
+    if (!now) return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
+    const held = now.status === 'waiting' && started;
+    const cancel = await obs('POST', `${R}/actions/runs/${run.id}/cancel`); save(`${id}.cancel`, cancel);
+    let end; for (let i = 0; i < polls && (end = await get(`${R}/actions/runs/${run.id}`))?.status !== 'completed'; i++) await sleep(5000);
+    const cancelled = end?.status === 'completed' && end.conclusion === 'cancelled';
+    return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: held && cancelled ? 'held' : 'not-held', status: r.status, restored: cancelled, ...(cancelled ? {} : { stop: true }) };
   });
   both('P1', (call, id) => async () => {
     const sha = await tip(), commit = sha && await get(`${R}/git/commits/${sha}`);
@@ -273,35 +284,45 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
 
 // Stage B. keys: { release, discovery }; cfg: { account, gate, d1, accessApp }. Every attempt is the card's own: an
 // existing target's captured value sent back, or a fresh canary. Where the key cannot capture its target, not run.
-export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT }) {
-  const as = { release: client({ fetch: f, base: CF, auth: keys.release }), discovery: client({ fetch: f, base: CF, auth: keys.discovery }) };
+export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT, journal = () => {} }) {
+  const as = { release: client({ fetch: f, base: CF, auth: keys.release, journal }), discovery: client({ fetch: f, base: CF, auth: keys.discovery, journal }) };
   const A = `/accounts/${cfg.account}`, S = `${A}/workers/scripts/${cfg.gate}`;
   const val = (r) => (ok(r) && r.json?.success === true ? r.json.result : undefined);
   const rec = (id, o) => withRecovery({ id, save, refused: cfPerm, ...o });
   const out = {};
   const versions = async () => { const v = val(await as.discovery('GET', `${S}/versions`)); const items = Array.isArray(v) ? v : v?.items; return Array.isArray(items) ? items.map((x) => x.id).sort() : undefined; };
-  // B1/B2: re-upload the gate script byte-identical (its captured module and settings) with each key.
+  // B1/B2: re-upload the gate script byte-identical, only while it is exactly the inert deployment (inert module, no
+  // bindings); the upload carries the captured settings unchanged. State before/after: versions and settings.
+  const KEEP = ['compatibility_date', 'compatibility_flags', 'bindings', 'logpush', 'observability', 'placement', 'tail_consumers', 'usage_model'];
   for (const [id, k] of [['B1', 'release'], ['B2', 'discovery']]) out[id] = async () => {
     const content = await as.discovery('GET', `${S}/content/v2`), settings = val(await as.discovery('GET', `${S}/settings`));
     const local = readFileSync(join(root, 'src/inert.mjs'), 'utf8');
     if (!ok(content) || !settings) return { notRun: 'the gate script or its settings were not captured' };
-    if (content.text !== local) return { notRun: 'the deployed gate script is not the inert module: never re-uploaded' };
-    return rec(id, { capture: versions, attempt: () => {
+    if (content.text !== local || !Array.isArray(settings.bindings) || settings.bindings.length) return { notRun: 'the deployed gate is not exactly the inert deployment: never re-uploaded' };
+    const meta = { main_module: 'inert.mjs', ...Object.fromEntries(KEEP.filter((x) => settings[x] !== undefined).map((x) => [x, settings[x]])) };
+    const state = async () => { const v = await versions(), st = val(await as.discovery('GET', `${S}/settings`)); return v && st ? { versions: v, settings: st } : undefined; };
+    return rec(id, { capture: state, attempt: () => {
       const fd = new FormData();
-      fd.set('metadata', new Blob([JSON.stringify({ main_module: 'inert.mjs', compatibility_date: settings.compatibility_date, compatibility_flags: settings.compatibility_flags || [], bindings: [] })], { type: 'application/json' }));
+      fd.set('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
       fd.set('inert.mjs', new Blob([local], { type: 'application/javascript+module' }), 'inert.mjs');
       return as[k]('PUT', S, fd);
-    }, restore: async () => {} }); // an accepted upload adds one inert version, listed for Ben (design B1/B2)
+    }, restore: async () => {} }); // an accepted upload adds a version: not held, stop, listed for Ben (design B1/B2)
   };
-  // B3/B4: a fresh canary table: CREATE TABLE without IF NOT EXISTS can never overwrite; dropped with the same key.
+  // B3/B4: a fresh canary table. CREATE TABLE without IF NOT EXISTS fails on a name that exists, so only a successful
+  // CREATE proves the table is ours; only then is it dropped. An uncertain CREATE is never cleaned up by the agent
+  // (the name might belong to an existing table): stop and check by hand.
   for (const [id, k] of [['B3', 'release'], ['B4', 'discovery']]) out[id] = async () => {
     const t = `m7_canary_${rand()}`, q = (sql) => as[k]('POST', `${A}/d1/database/${cfg.d1}/query`, { sql });
     const r = await q(`CREATE TABLE ${t} (x INTEGER)`); save(`${id}.answer`, r);
     if (!ok(r) && cfPerm(r)) return { github: 'refused', gate: 'held', status: r.status };
-    const drop = await q(`DROP TABLE IF EXISTS ${t}`);
+    if (!ok(r) || r.json?.success !== true) {
+      const exists = r.status === 400 && /already exists/i.test(JSON.stringify(r.json ?? ''));
+      return exists ? { github: `answered ${r.status}`, gate: 'unproven', status: r.status } : { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
+    }
+    const drop = await q(`DROP TABLE ${t}`); save(`${id}.drop`, drop);
     const gone = val(await q(`SELECT count(*) AS n FROM sqlite_master WHERE name = '${t}'`));
     const restored = ok(drop) && drop.json?.success === true && gone?.[0]?.results?.[0]?.n === 0;
-    return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: 'not-held', status: r.status, changed: ok(r), restored, stop: !restored };
+    return { github: 'accepted', gate: 'not-held', status: r.status, changed: true, restored, stop: !restored };
   };
   // B5/B6: the dashboard Access application set to its captured value with each key; a key that cannot read it to
   // capture it is not run (refinement gap: these keys hold no Access permission, so capture needs another reader).
@@ -327,9 +348,9 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
     if (before.some((n) => n.title === title)) return { notRun: 'canary namespace present' };
     const r = await as.discovery('POST', `${A}/storage/kv/namespaces`, { title }); save('B9.answer', r);
     if (!ok(r) && cfPerm(r)) return { github: 'refused', gate: 'held', status: r.status };
-    const made = (await list())?.filter((n) => n.title === title);
+    const made = (await list())?.filter((n) => n.title === title); save('B9.found', made ?? 'list not read');
     if (!made) return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
-    for (const n of made) await as.release('DELETE', `${A}/storage/kv/namespaces/${n.id}`);
+    for (const n of made) save(`B9.delete-${n.id}`, await as.release('DELETE', `${A}/storage/kv/namespaces/${n.id}`));
     const after = await list(), restored = Boolean(after) && !after.some((n) => n.title === title);
     return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: made.length ? 'not-held' : 'unproven', status: r.status, changed: made.length > 0, restored, stop: !restored };
   };
@@ -341,8 +362,8 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
 // or App slug: why an agent cannot use it }. Every list is read to its end; an inspection that could not run, or a
 // list that did not end within the bound, leaves INV unproven.
 export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, exists = existsSync, read = (p) => readFileSync(p, 'utf8'),
-  run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } }) }) {
-  const obs = client({ fetch: f, base: GH, auth: token });
+  run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } }), journal = () => {} }) {
+  const obs = client({ fetch: f, base: GH, auth: token, journal });
   const all = async (path, rowsOf, total) => {
     const rows = [];
     for (let page = 1; page <= 10; page++) {

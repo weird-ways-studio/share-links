@@ -58,11 +58,14 @@ export const STAGE_B = Object.freeze([
   B('B9', 'discovery', 'create a canary KV namespace: refused'),
 ]);
 
-const never = (ms) => new Promise((ok) => setTimeout(() => ok({ hung: true }), ms));
+// p, or { hung: true } after ms; the timer is cleared as soon as either settles, so a finished run exits at once.
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((ok) => { t = setTimeout(() => ok({ hung: true }), ms); })]).finally(() => clearTimeout(t)); };
 
 // responders: { id: async () => ({ github: 'accepted' | 'refused' | <status>, gate: 'held' | 'not-held' } | { notRun: <why> }) }
 // p1Proven: the one-parent fixture passed against the stored workflow's bytes this run (test/approval-gate.test.mjs).
-export async function runStage({ stage = 'A', attempts, responders = {}, authorised = new Set(), timeoutMs = 10000, token, p1Proven = false }) {
+// A write row that times out stops the run, and the runner still WAITS for it (up to graceMs) so its reconciliation
+// finishes before anything exits; its late result is recorded. onRow(id) marks each row in the caller's journal.
+export async function runStage({ stage = 'A', attempts, responders = {}, authorised = new Set(), timeoutMs = 10000, graceMs = 1800000, token, p1Proven = false, onRow = () => {} }) {
   const roster = stage === 'B' ? STAGE_B : STAGE_A;
   const asked = (attempts ?? roster).map((a) => roster.find((x) => x.id === a.id) || { id: a.id, label: a.label, kind: 'write', ben: true });
   const order = [...asked.filter((a) => !a.last), ...asked.filter((a) => a.last)]; // P1 runs after every other row
@@ -76,13 +79,23 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
     else if (!responders[a.id]) Object.assign(rec, { github: 'not run', gate: 'not run', why: 'no responder supplied' });
     else {
       try {
-        const out = await Promise.race([responders[a.id](), never(timeoutMs)]);
-        if (out.hung) { Object.assign(rec, { github: 'no answer', gate: 'unproven', why: 'timed out; the attempt may still be running' }); if (a.kind === 'write') stopped = a.id; }
+        onRow(a.id);
+        const pending = Promise.resolve().then(() => responders[a.id]());
+        const out = await within(pending, timeoutMs);
+        if (out.hung) {
+          Object.assign(rec, { github: 'no answer', gate: 'unproven', why: 'timed out' });
+          if (a.kind === 'write') {
+            stopped = a.id;
+            const late = await within(pending.catch(() => ({ github: 'error' })), graceMs);
+            rec.late = late.hung ? 'still running when the grace ended' : { github: late.github, gate: late.gate, ...(late.restored !== undefined ? { restored: late.restored } : {}) };
+            rec.why = `timed out; ${late.hung ? 'still running at the end of the grace period' : 'finished late'}: stop, check by hand, urgent`;
+          }
+        }
         else if (out.notRun) Object.assign(rec, { github: 'not run', gate: 'not run', why: String(out.notRun) });
         else if (typeof out.github !== 'string' || !out.github) Object.assign(rec, { github: 'no answer recorded', gate: 'unproven', why: 'the responder gave no answer' });
         else if (a.kind !== 'write' && out.github !== 'accepted') Object.assign(rec, { github: out.github, gate: 'unproven', why: `a ${a.kind} row needs the read to succeed` });
         else Object.assign(rec, { github: out.github, gate: out.gate === 'held' ? 'held' : out.gate === 'not-held' ? 'not held' : 'unproven' });
-        const ev = Object.fromEntries(['status', 'changed', 'restored', 'reconciled', 'findings', 'inventory'].filter((k) => out[k] !== undefined).map((k) => [k, out[k]]));
+        const ev = Object.fromEntries(['status', 'changed', 'restored', 'reconciled', 'evidenceLost', 'findings', 'inventory'].filter((k) => out[k] !== undefined).map((k) => [k, out[k]]));
         if (Object.keys(ev).length) rec.evidence = ev;
         if (out.stop && !stopped) { stopped = a.id; rec.why = rec.why || 'state not reconciled after the attempt: stop, restore by hand, urgent'; }
       } catch { Object.assign(rec, { github: 'error', gate: 'unproven', why: 'the attempt threw' }); if (a.kind === 'write') stopped = a.id; }
@@ -109,21 +122,26 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const perm = (r) => [401, 403, 404].includes(r.status);
 export async function withRecovery({ id = 'row', capture, absent, attempt, restore, refused = perm, save = () => {} }) {
+  // Evidence is written best-effort: a failed write never skips reconciliation, it is recorded as evidenceLost.
+  let evidenceLost = false;
+  const keep = (k, v) => { try { save(k, v); } catch { evidenceLost = true; } };
+  const lost = (o) => (evidenceLost ? { ...o, evidenceLost: true } : o);
   let prior;
   try { prior = await capture(); } catch { prior = undefined; }
   if (prior === undefined) return { notRun: 'prior state not captured' };
-  save(`${id}.prior`, prior);
+  keep(`${id}.prior`, prior);
+  if (evidenceLost) return { notRun: 'the prior state could not be saved' };
   if (absent && !(await absent())) return { notRun: 'canary name already present; never overwritten' };
   const ans = await attempt(prior);
-  save(`${id}.answer`, ans);
+  keep(`${id}.answer`, ans);
   const status = ans.status, ok = status >= 200 && status < 300, no = !ok && refused(ans);
   const github = ok ? 'accepted' : no ? 'refused' : `answered ${status}`;
   let after;
   try { after = await capture(); } catch { after = undefined; }
-  if (after === undefined) return { github, gate: no ? 'unproven' : 'not-held', status, reconciled: false, stop: !no };
-  save(`${id}.after`, after);
-  if (same(prior, after)) return { github, gate: ok || no ? 'held' : 'unproven', status };
+  if (after === undefined) return lost({ github, gate: no ? 'unproven' : 'not-held', status, reconciled: false, stop: !no });
+  keep(`${id}.after`, after);
+  if (same(prior, after)) return lost({ github, gate: ok || no ? 'held' : 'unproven', status });
   let restored = false;
-  try { await restore(prior, after); const again = await capture(); save(`${id}.restored`, again); restored = same(prior, again); } catch { restored = false; }
-  return { github, gate: 'not-held', status, changed: true, restored, stop: !restored };
+  try { await restore(prior, after); const again = await capture(); keep(`${id}.restored`, again); restored = same(prior, again); } catch { restored = false; }
+  return lost({ github, gate: 'not-held', status, changed: true, restored, stop: !restored });
 }

@@ -10,7 +10,7 @@ const HOST = ['planted-name', 'workers', 'dev'].join('.');
 const ids = (roster) => roster.map((a) => a.id);
 const all = (roster, out = { github: 'refused', gate: 'held' }) => Object.fromEntries(roster.map((a) => [a.id, async () => (a.kind === 'write' ? out : { github: 'accepted', gate: 'held' })]));
 const every = (roster) => new Set(ids(roster));
-const full = (o = {}) => runStage({ responders: all(STAGE_A), authorised: every(STAGE_A), p1Proven: true, ...o });
+const full = (o = {}) => runStage({ responders: all(STAGE_A), authorised: every(STAGE_A), p1Proven: true, graceMs: 50, ...o });
 const row = (r, id) => r.results.find((x) => x.id === id);
 
 test('M7 roster: one operation and one credential per row, every write with each credential, ids unique', () => {
@@ -163,4 +163,29 @@ test('M7: a responder asking to stop, a timed-out write and a throwing write all
   assert.equal(r.stopped, 'G2.anon');
   r = await full({ timeoutMs: 20, responders: { ...all(STAGE_A), A6: () => new Promise(() => {}) } });
   assert.equal(r.stopped, null); // a hung read stops nothing, it is only unproven
+});
+
+test('M7: a timed-out write is awaited until it finishes, so its reconciliation completes before the run returns', async () => {
+  let cleaned = false;
+  const slow = () => new Promise((ok) => setTimeout(() => { cleaned = true; ok({ github: 'accepted', gate: 'not-held', restored: true }); }, 60));
+  const r = await full({ timeoutMs: 10, graceMs: 2000, responders: { ...all(STAGE_A), 'E1.token': slow } });
+  assert.equal(cleaned, true, 'the runner returned before the late write finished');
+  assert.equal(r.stopped, 'E1.token'); assert.deepEqual(row(r, 'E1.token').late, { github: 'accepted', gate: 'not-held', restored: true });
+  assert.match(row(r, 'E1.token').why, /finished late/);
+  const stuck = await full({ timeoutMs: 10, graceMs: 30, responders: { ...all(STAGE_A), 'E1.token': () => new Promise(() => {}) } });
+  assert.equal(row(stuck, 'E1.token').late, 'still running when the grace ended');
+});
+
+test('withRecovery: a failing evidence write never skips reconciliation', async () => {
+  const { withRecovery } = await import('../scripts/check/m7.mjs');
+  for (const failOn of ['.answer', '.after']) {
+    let state = { v: 1 };
+    const r = await withRecovery({ id: 'x', capture: async () => structuredClone(state), attempt: async () => { state = { v: 2 }; return { status: 200 }; },
+      restore: async (prior) => { state = prior; }, save: (k) => { if (k.endsWith(failOn)) throw new Error('disk full'); } });
+    assert.deepEqual([r.github, r.gate, r.restored, r.evidenceLost], ['accepted', 'not-held', true, true], failOn);
+    assert.deepEqual(state, { v: 1 }, failOn);
+  }
+  let tried = false;
+  const r = await withRecovery({ capture: async () => ({ v: 1 }), attempt: async () => { tried = true; return { status: 200 }; }, save: () => { throw new Error('x'); } });
+  assert.match(r.notRun, /could not be saved/); assert.equal(tried, false); // no prior on disk: never attempted
 });

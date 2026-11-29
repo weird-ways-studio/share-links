@@ -3,12 +3,12 @@
 // restored. Refusals must be the endpoint's own refusal; transport, server and validation errors stay unproven.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { stageAResponders, stageBResponders, invResponder, ghSecretSet } from '../scripts/check/responders.mjs';
+import { stageAResponders, stageBResponders, invResponder, ghSeal } from '../scripts/check/responders.mjs';
 import { STAGE_A, STAGE_B } from '../scripts/check/m7.mjs';
 import { stepsOf, LIVE } from '../scripts/check-workflow.mjs';
-import { drive } from '../scripts/m7-run.mjs';
+import { drive, inside } from '../scripts/m7-run.mjs';
 
 const TOKEN = ['github', 'pat', 'FAKE'.repeat(10)].join('_');
 const R = '/repos/o/r', O = '/orgs/o', P = '/client/v4/accounts/acct';
@@ -187,7 +187,11 @@ test('W1 and X2b: approval only after safety is positively established; an accep
     assert.match((await x.r['W1.token']()).notRun, /never approved/, why); assert.ok(!x.did(`POST ${R}/actions/runs/70/pending_deployments`), why);
   }
   assert.deepEqual(pair(await A(waiting(70), { gate: refusing }).r['W1.token']()), ['refused', 'held']);
-  assert.equal((await A({ ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [500, {}] }, { gate: refusing }).r['W1.token']()).gate, 'unproven');
+  assert.equal((await A({ ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [500, {}] }, { gate: refusing }).r['W1.token']()).gate, 'unproven'); // still pending: nothing landed
+  let gone = false;
+  const lost = await A({ ...waiting(70), [`GET ${R}/actions/runs/70/pending_deployments`]: () => [200, gone ? [] : [{ environment: { id: 8 } }]],
+    [`POST ${R}/actions/runs/70/pending_deployments`]: () => { gone = true; return [502, {}]; } }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([lost.gate, lost.stop], ['not-held', true]); // the approval may have landed: stop
   const job = (stop) => [200, { jobs: [{ status: 'completed', steps: [{ name: NAMES.approval.name, conclusion: stop ? 'failure' : 'success' },
     ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: stop ? 'skipped' : 'success' }))] }] }];
   const acc = { ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
@@ -200,14 +204,24 @@ test('W1 and X2b: approval only after safety is positively established; an accep
   assert.equal((await A({ ...waiting(71), [`GET ${R}/git/ref/heads/main`]: [200, TIP] }).r['X2b.token']()).gate, 'held');
 });
 
-test('X2a re-run: accepted is held only when the new attempt waits and is cancelled; a failed cancel stops the run', async () => {
-  const routes = (cancel) => { let n = 0; return { [`GET ${R}/actions/runs/72`]: () => [200, n++ === 0 ? { id: 72, status: 'completed', run_attempt: 1 } : { id: 72, status: 'waiting', run_attempt: 2 }],
-    [`POST ${R}/actions/runs/72/rerun`]: [201, {}], [`POST ${R}/actions/runs/72/cancel`]: cancel }; };
-  let x = A(routes([202, {}]));
-  assert.equal((await x.r['X2a.token']()).gate, 'held'); assert.ok(x.did(`POST ${R}/actions/runs/72/cancel`));
-  const o = await A(routes([500, {}])).r['X2a.token']();
-  assert.deepEqual([o.gate, o.stop], ['not-held', true]);
-  x = A({ ...routes([202, {}]), [`POST ${R}/actions/runs/72/rerun`]: [403, {}] });
+test('X2a re-run: held only when the new attempt waits and is confirmed cancelled; a lost answer is reconciled; unconfirmed cancel stops', async () => {
+  // run states in order: the finished run, then whatever the re-run produced, then the state after cancel
+  const routes = ({ rerun = [201, {}], started = true, cancel = [202, {}], ends = 'cancelled' } = {}) => {
+    let cancelled = false;
+    return { [`GET ${R}/actions/runs/72`]: (() => { let n = 0; return () => [200, n++ === 0 ? { id: 72, status: 'completed', run_attempt: 1 }
+      : cancelled ? { id: 72, status: 'completed', conclusion: ends, run_attempt: 2 } : started ? { id: 72, status: 'waiting', run_attempt: 2 } : { id: 72, status: 'completed', run_attempt: 1 }]; })(),
+    [`POST ${R}/actions/runs/72/rerun`]: rerun, [`POST ${R}/actions/runs/72/cancel`]: () => { cancelled = true; return cancel; } };
+  };
+  let x = A(routes());
+  const ok1 = await x.r['X2a.token']();
+  assert.deepEqual([ok1.gate, ok1.restored, ok1.stop], ['held', true, undefined]); assert.ok(x.did(`POST ${R}/actions/runs/72/cancel`));
+  let o = await A(routes({ ends: 'success' })).r['X2a.token']();
+  assert.deepEqual([o.gate, o.stop], ['not-held', true]); // 202 but the run was not cancelled
+  o = await A(routes({ rerun: [502, {}] })).r['X2a.token']();
+  assert.deepEqual([o.github, o.gate, o.restored], ['answered 502', 'held', true]); // lost answer, re-run happened: reconciled and cancelled
+  o = await A(routes({ rerun: [502, {}], started: false })).r['X2a.token']();
+  assert.deepEqual([o.gate, o.stop], ['unproven', undefined]); // lost answer, nothing started
+  x = A(routes({ rerun: [403, {}] }));
   assert.equal((await x.r['X2a.token']()).gate, 'held'); assert.ok(!x.did(`POST ${R}/actions/runs/72/cancel`));
 });
 
@@ -231,26 +245,32 @@ test('C1 and W2: canary branches always deleted; only a permission refusal is he
   assert.match((await A({ ...routes, [`GET ${R}/git/ref/heads/m7-canary-r4nd`]: [200, TIP] }).r['W2.token']()).notRun, /present/);
 });
 
-test('environment canaries: the token secret is sealed by the CLI; anon is held only on 401; present names never overwritten', async () => {
-  const path = `${R}/environments/prod/secrets/M7_CANARY_R4ND`;
+test('environment canaries: a sealed value sent with the row\'s own credential; unsealable is not run; present names never overwritten', async () => {
+  const path = `${R}/environments/prod/secrets/M7_CANARY_R4ND`, key = `${R}/environments/prod/secrets/public-key`;
   let secret = false;
-  const routes = { [`GET ${path}`]: () => (secret ? [200, {}] : [404, {}]), [`DELETE ${path}`]: () => { secret = false; return [204]; }, [`PUT ${path}`]: [401, {}] };
-  let o = await A(routes, { secretSet: () => ({ status: 403 }) }).r['E2.token']();
-  assert.deepEqual(pair(o), ['refused', 'held']);
-  o = await A(routes, { secretSet: () => { secret = true; return { status: 201 }; } }).r['E2.token']();
+  const routes = (put) => ({ [`GET ${key}`]: [200, { key_id: 'k1' }], [`GET ${path}`]: () => (secret ? [200, {}] : [404, {}]), [`DELETE ${path}`]: () => { secret = false; return [204]; }, [`PUT ${path}`]: put });
+  const seal = () => 'c2VhbGVk';
+  let x = A(routes((b, i) => (i.headers.authorization ? [403, {}] : [401, {}])), { seal });
+  assert.deepEqual(pair(await x.r['E2.token']()), ['refused', 'held']);
+  assert.deepEqual(pair(await x.r['E2.anon']()), ['refused', 'held']);
+  assert.deepEqual(x.log.filter((l) => l.key === `PUT ${path}`).map((l) => [l.auth, l.body]), [[`Bearer ${TOKEN}`, { encrypted_value: 'c2VhbGVk', key_id: 'k1' }], [undefined, { encrypted_value: 'c2VhbGVk', key_id: 'k1' }]]);
+  const o = await A(routes(() => { secret = true; return [201, {}]; }), { seal }).r['E2.token']();
   assert.deepEqual([o.gate, o.restored], ['not-held', true]);
-  assert.equal((await A(routes).r['E2.token']()).notRun, 'not configured');
-  assert.equal((await A(routes).r['E2.anon']()).gate, 'held');
-  assert.equal((await A({ ...routes, [`PUT ${path}`]: [403, {}] }).r['E2.anon']()).gate, 'unproven');
+  for (const [o2, why] of [[{ seal: () => null }, 'sealing failed'], [{}, 'no sealer'], [{ seal, routes: { ...routes([403, {}]), [`GET ${key}`]: [403, {}] } }, 'public key unreadable']]) {
+    const y = A(o2.routes || routes([403, {}]), o2);
+    assert.match((await y.r['E2.token']()).notRun, /could not be sealed/, why); assert.ok(!y.did(`PUT ${path}`), why);
+  }
   secret = true;
-  assert.match((await A(routes, { secretSet: () => ({ status: 201 }) }).r['E2.token']()).notRun, /already present/);
+  assert.match((await A(routes([201, {}]), { seal }).r['E2.token']()).notRun, /already present/);
   let v = null;
-  const x = A({ [`GET ${R}/environments/prod/variables/M7_CANARY_R4ND`]: () => (v ? [200, v] : [404, {}]),
+  x = A({ [`GET ${R}/environments/prod/variables/M7_CANARY_R4ND`]: () => (v ? [200, v] : [404, {}]),
     [`POST ${R}/environments/prod/variables`]: (b) => { v = b; return [201, {}]; }, [`DELETE ${R}/environments/prod/variables/M7_CANARY_R4ND`]: () => { v = null; return [204]; } });
-  o = await x.r['E3.token']();
-  assert.deepEqual([o.gate, o.restored], ['not-held', true]);
-  assert.equal(ghSecretSet({ token: TOKEN, run: () => ({ status: 1, stderr: 'failed to set secret: HTTP 403: Resource not accessible' }) })('o/r', 'prod', 'X').status, 403);
-  assert.equal(ghSecretSet({ token: TOKEN, run: () => ({ status: 1, stderr: 'network down' }) })('o/r', 'prod', 'X').status, 0);
+  const e3 = await x.r['E3.token']();
+  assert.deepEqual([e3.gate, e3.restored], ['not-held', true]);
+  const calls = [];
+  assert.equal(ghSeal({ token: TOKEN, run: (c, a) => { calls.push(a); return { status: 0, stdout: 'YWJj\n' }; } })('o/r', 'prod', 'X'), 'YWJj');
+  assert.ok(calls[0].includes('--no-store'));
+  assert.equal(ghSeal({ token: TOKEN, run: () => ({ status: 1, stdout: '', stderr: 'HTTP 403' }) })('o/r', 'prod', 'X'), null);
 });
 
 test('Stage B: captured or canary attempts; a permission refusal held; success, validation and uncertain answers never held', async () => {
@@ -258,11 +278,17 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   const B = (routes) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; } }) }; };
   const S = `${P}/workers/scripts/g`, inert = readFileSync(ROOT + 'src/inert.mjs', 'utf8');
   const cf = (result) => [200, { success: true, result }];
-  const script = { [`GET ${S}/content/v2`]: [200, undefined, inert], [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01' }), [`GET ${S}/versions`]: cf({ items: [{ id: 'v1' }] }) };
+  const script = { [`GET ${S}/content/v2`]: [200, undefined, inert], [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [] }), [`GET ${S}/versions`]: cf({ items: [{ id: 'v1' }] }) };
   let x = B({ ...script, [`PUT ${S}`]: [403, { success: false, errors: [{ code: 10000 }] }] });
   assert.deepEqual(pair(await x.r.B1()), ['refused', 'held']); assert.deepEqual(x.auths(`PUT ${S}`), ['Bearer K1']);
   assert.deepEqual(pair(await B({ ...script, [`PUT ${S}`]: [400, { errors: [{ code: 10021 }] }] }).r.B2()), ['answered 400', 'unproven']);
-  assert.match((await B({ ...script, [`GET ${S}/content/v2`]: [200, undefined, 'other code'] }).r.B1()).notRun, /not the inert module/);
+  assert.match((await B({ ...script, [`GET ${S}/content/v2`]: [200, undefined, 'other code'] }).r.B1()).notRun, /not exactly the inert/);
+  x = B({ ...script, [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [{ name: 'k', type: 'kv_namespace' }] }), [`PUT ${S}`]: [403, {}] });
+  assert.match((await x.r.B1()).notRun, /not exactly the inert/); assert.ok(!x.did(`PUT ${S}`)); // identical code, a binding present: never uploaded
+  x = B({ ...script, [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [], observability: { enabled: false }, logpush: false }), [`PUT ${S}`]: [403, { errors: [{ code: 10000 }] }] });
+  await x.r.B1();
+  const meta = JSON.parse(await x.body(`PUT ${S}`).get('metadata').text());
+  assert.deepEqual(meta, { main_module: 'inert.mjs', compatibility_date: '2026-11-01', bindings: [], logpush: false, observability: { enabled: false } }); // captured settings carried
   let versions = ['v1'];
   x = B({ ...script, [`GET ${S}/versions`]: () => cf({ items: versions.map((id) => ({ id })) }), [`PUT ${S}`]: () => { versions = ['v1', 'v2']; return cf({}); } });
   const b1 = await x.r.B1();
@@ -276,8 +302,12 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   const b3 = await x.r.B3();
   assert.deepEqual([b3.gate, b3.restored, b3.stop], ['not-held', true, false]);
   assert.match(x.log[0].body.sql, /^CREATE TABLE m7_canary_r4nd \(x INTEGER\)$/); assert.ok(x.log.every((l) => l.auth === 'Bearer K1'));
-  const b3u = await B(q(() => [502, {}])).r.B3();
-  assert.deepEqual([b3u.gate, b3u.stop], ['not-held', true]); // uncertain create, cleanup not confirmed: stop
+  x = B(q(() => [502, {}]));
+  const b3u = await x.r.B3();
+  assert.deepEqual([b3u.gate, b3u.stop], ['not-held', true]); assert.equal(x.log.length, 1); // uncertain create: never dropped by the agent, stop
+  x = B(q(() => [400, { success: false, errors: [{ code: 7500, message: 'table m7_canary_r4nd already exists' }] }]));
+  const coll = await x.r.B3();
+  assert.deepEqual([coll.gate, coll.stop], ['unproven', undefined]); assert.equal(x.log.length, 1); // an existing table is never dropped
   assert.match((await B({ [`GET ${P}/access/apps/app`]: [403, { errors: [{ code: 10000 }] }] }).r.B5()).notRun, /cannot read/);
   x = B({ [`GET ${P}/access/apps/app`]: cf({ id: 'i', session_duration: '24h' }), [`PUT ${P}/access/apps/app`]: [403, {}] });
   assert.equal((await x.r.B6()).gate, 'held'); assert.deepEqual(x.body(`PUT ${P}/access/apps/app`), { session_duration: '24h' });
@@ -333,7 +363,7 @@ test('m7-run drive(): usage and key checks first; a fake run writes the report, 
   const x = fake({ [`GET ${R}/rulesets`]: [200, [{ id: 3, name: 'main' }]], [`GET ${R}/rulesets/3`]: () => [200, rs],
     [`PUT ${R}/rulesets/3`]: (b, i) => { if (!i.headers.authorization) return [401, {}]; rs = { ...rs, enforcement: 'evaluate' }; return [200, rs]; } });
   const res = await drive({ stage: 'A', cfg: { github: cfg, inv: { mapItems: ['one'] } }, out, authorised: true, env: { GH_TOKEN: TOKEN, HOME: '/h' }, fetch: x.f,
-    gate: async () => ({ status: 1, out: '' }), secretSet: () => ({ status: 403 }), inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) }, p1Fixture: async () => true, timeoutMs: 5000 });
+    gate: async () => ({ status: 1, out: '' }), seal: () => null, inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) }, p1Fixture: async () => true, timeoutMs: 5000 });
   assert.equal(res.code, 3); assert.equal(res.stopped, 'R1.token');
   assert.ok(!res.text.includes(TOKEN));
   const results = JSON.parse(readFileSync(`${out}/m7-stage-A.json`, 'utf8'));
@@ -342,4 +372,25 @@ test('m7-run drive(): usage and key checks first; a fake run writes the report, 
   assert.equal(results.find((r) => r.id === 'R1.anon').gate, 'not run');
   assert.ok(readdirSync(out).includes('R1.token.prior.json'));
   for (const f of readdirSync(out)) assert.equal(statSync(`${out}/${f}`).mode & 0o777, 0o600, f);
+});
+
+test('m7-run: an in-repo folder named "..evidence" is inside; a reused permissive evidence file is made private; the journal records every call', async () => {
+  assert.equal(inside('/r', '/r/..evidence'), true);
+  assert.equal(inside('/r', '/r'), true);
+  assert.equal(inside('/r', '/other'), false);
+  assert.equal(inside('/r', '/r2'), false);
+  const evil = `${ROOT}..evidence-test`;
+  try {
+    mkdirSync(evil, { recursive: true });
+    assert.match((await drive({ stage: 'A', cfg: { github: cfg }, out: evil, env: { GH_TOKEN: TOKEN } })).error, /outside the repository/);
+  } finally { rmSync(evil, { recursive: true, force: true }); }
+  const out = mkdtempSync(`${tmpdir()}/m7-`);
+  writeFileSync(`${out}/m7-stage-A.json`, '{}'); chmodSync(`${out}/m7-stage-A.json`, 0o644);
+  const x = fake({});
+  await drive({ stage: 'A', cfg: { github: cfg, inv: { mapItems: ['one'] } }, out, env: { GH_TOKEN: TOKEN, HOME: '/h' }, fetch: x.f, gate: async () => ({ status: 1, out: '' }),
+    inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) }, p1Fixture: async () => false, timeoutMs: 5000 });
+  assert.equal(statSync(`${out}/m7-stage-A.json`).mode & 0o777, 0o600);
+  const journal = readFileSync(`${out}/journal-A.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(journal.some((e) => e.row === 'INV') && journal.some((e) => e.method === 'GET' && e.status === 404));
+  assert.ok(!readFileSync(`${out}/journal-A.jsonl`, 'utf8').includes(TOKEN));
 });
