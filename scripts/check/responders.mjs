@@ -473,11 +473,17 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     if (exists(join(home, '.git-credentials'))) found.push('a stored git credential file');
     const hosts = join(home, '.config', 'gh', 'hosts.yml');
     if (exists(hosts) && /oauth_token\s*:/.test(read(hosts))) found.push('a stored gh login');
-    // Generic and URL-scoped helpers (credential.<url>.helper), by key name only: never executed, values never read.
-    const helpers = run('git', ['config', '--name-only', '--get-regexp', '^credential\\.(.*\\.)?helper$']);
-    if (helpers.status === 0 && helpers.stdout.trim()) found.push('a git credential helper is configured');
-    else if (helpers.status !== 1) return { github: 'inspection failed: git config' };
-    const gh = run('gh', ['auth', 'status']);
+    // Generic and URL-scoped helpers (credential.<url>.helper). The helper value is a command line, never a secret
+    // (how-choice, coordinator 2026-11-29). Accepted: an empty value (git's list reset) and exactly the studio gh wrapper,
+    // which hands git the same agents' token, read per call from 1Password by studio-os/scripts/gh. Values never printed.
+    const wrapper = `!${home}/.local/bin/gh auth git-credential`;
+    const helpers = run('git', ['config', '--get-regexp', '^credential\\.(.*\\.)?helper$']);
+    if (helpers.status === 0) {
+      const values = helpers.stdout.split('\n').filter((l) => l.trim()).map((l) => { const i = l.indexOf(' '); return i < 0 ? '' : l.slice(i + 1).trim(); });
+      if (values.some((v) => v !== '' && v !== wrapper)) found.push('a git credential helper other than the studio gh wrapper is configured');
+    } else if (helpers.status !== 1) return { github: 'inspection failed: git config' };
+    // The real gh binary: the `gh` first on PATH is the studio wrapper, which logs in with the agents' token itself.
+    const gh = run('/usr/bin/gh', ['auth', 'status']);
     if (gh.status === 0) found.push('gh reports a login without GH_TOKEN');
     else if (!(gh.status === 1 && /not logged in/i.test(`${gh.stdout || ''}${gh.stderr || ''}`))) return { github: 'inspection failed: gh auth status' };
     const apps = await all(`/orgs/${org}/installations`, (j) => j?.installations, (j) => j?.total_count);

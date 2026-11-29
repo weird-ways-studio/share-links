@@ -356,17 +356,17 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
 test('INV: complete lists and successful inspections only; one mapped item, no stored or helper credential, a reason for every owner and App', async () => {
   const page = (rows, total) => [200, { total_count: total ?? rows.length, installations: rows }];
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: page([{ app_slug: 'desk' }]), [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
-  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'You are not logged into any GitHub hosts.' : '' });
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'You are not logged into any GitHub hosts.' : '' });
   const inv = (o = {}) => { const x = fake(o.routes || routes); return invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { desk: 'key held by the front desk', ben: "Ben's login" },
     exists: () => false, run: clean, ...o })(); };
   const r = await inv();
   assert.equal(r.gate, 'held'); assert.deepEqual(r.inventory.apps, [{ app: 'desk', why: 'key held by the front desk' }]);
   assert.equal((await inv({ mapItems: ['one', 'two'] })).gate, 'not-held');
   assert.equal((await inv({ exists: (p) => p.endsWith('.git-credentials') })).gate, 'not-held');
-  assert.equal((await inv({ run: (c) => (c === 'git' ? { status: 0, stdout: 'store\n' } : clean(c)) })).gate, 'not-held');
-  assert.equal((await inv({ run: (c) => (c === 'gh' ? { status: 0, stdout: 'Logged in' } : clean(c)) })).gate, 'not-held');
+  assert.equal((await inv({ run: (c) => (c === 'git' ? { status: 0, stdout: 'credential.helper store\n' } : clean(c)) })).gate, 'not-held');
+  assert.equal((await inv({ run: (c) => (c.endsWith('gh') ? { status: 0, stdout: 'Logged in' } : clean(c)) })).gate, 'not-held');
   assert.equal((await inv({ why: { ben: 'x' } })).gate, 'not-held');
-  assert.match((await inv({ run: (c) => (c === 'gh' ? { status: null, error: new Error('ENOENT') } : clean(c)) })).github, /inspection failed: gh/);
+  assert.match((await inv({ run: (c) => (c.endsWith('gh') ? { status: null, error: new Error('ENOENT') } : clean(c)) })).github, /inspection failed: gh/);
   assert.match((await inv({ run: (c) => (c === 'git' ? { status: 128, stdout: '' } : clean(c)) })).github, /inspection failed: git/);
   assert.match((await inv({ routes: { ...routes, [`GET ${O}/installations?per_page=100&page=1`]: [403, {}] } })).github, /inspection failed/);
   assert.match((await inv({ routes: { ...routes, [`GET ${O}/installations?per_page=100&page=1`]: page([{ app_slug: 'desk' }], 2) } })).github, /inspection failed/); // page 2 missing
@@ -465,7 +465,7 @@ test('r4 #4: INV marks a failing journal; A4 keeps the log evidence it matched, 
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
   const x = fake(routes);
   const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false,
-    run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }), journal: () => { throw new Error('disk'); } })();
+    run: (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' }), journal: () => { throw new Error('disk'); } })();
   assert.deepEqual([r.gate, r.evidenceLost], ['held', true]);
   const steps = [{ name: NAMES.approval.name, conclusion: 'failure' }, ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: 'skipped' }))];
   const log = `${'x'.repeat(70000)}merged by agent\n`;
@@ -516,7 +516,7 @@ test('r6 #2: C1/W2 save the canary branch identity before creating it; a failed 
 test('r6 #3: INV is not held when only a URL-scoped credential helper is configured', async () => {
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
   const x = fake(routes);
-  const run = (c, a) => (c === 'git' ? (a.includes('--get-regexp') ? { status: 0, stdout: 'credential.https://github.com.helper\n' } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'not logged in' });
+  const run = (c, a) => (c === 'git' ? (a.includes('--get-regexp') ? { status: 0, stdout: 'credential.https://github.com.helper store\n' } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'not logged in' });
   const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, run })();
   assert.equal(r.gate, 'not-held'); assert.ok(r.findings.some((s) => /helper/.test(s)) && !r.findings.join().includes('github.com'));
 });
@@ -549,13 +549,13 @@ test('r6 #5: X2a is held only when the new attempt waits on a pending deployment
 test('INV: an empty owner list is an incomplete read (an organization always has an owner), never "no owners"', async () => {
   const x = fake({ [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] });
   const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], exists: () => false,
-    run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }) })();
+    run: (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' }) })();
   assert.match(r.github, /inspection failed/); assert.notEqual(r.gate, 'held');
 });
 
 test('INV: when the org reads are refused, a dated list Ben read himself stands in (card change, Ben 2026-11-29); every entry still needs a reason', async () => {
   const refused = { [`GET ${O}/installations?per_page=100&page=1`]: [403, {}], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
-  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' });
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' });
   const list = { date: '2026-11-29', source: "Ben's screenshots of org settings", owners: ['ben', 'agent'], apps: ['Desk', 'Headcount'] };
   const why = { ben: 'Ben', agent: 'studio account', Desk: 'sealed vault', Headcount: 'nightly headcount' };
   const inv = (o) => invResponder({ fetch: fake(refused).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why, exists: () => false, run: clean, ...o })();
@@ -568,7 +568,7 @@ test('INV: when the org reads are refused, a dated list Ben read himself stands 
 });
 
 test('INV list: a half that GitHub did read is never replaced by the list; reasons are own entries; the date must be a real past date', async () => {
-  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' });
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' });
   const list = { date: '2026-11-29', source: 'Ben', owners: ['ben'], apps: ['Desk'] };
   const why = { ben: 'Ben', Desk: 'vault' };
   const partial = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 1, installations: [{ app_slug: 'Sneaky' }] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
@@ -679,4 +679,18 @@ test('D1 no-effect needs the answer body AND two delayed re-reads to show APPROV
   const lateRead = await A({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state: reads++ < 3 ? 'APPROVED' : 'DISMISSED', user: { login: 'ben' } }],
     [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [200, { state: 'APPROVED' }] }).r['D1.token']();
   assert.equal(lateRead.stop, true); assert.notEqual(lateRead.gate, 'held'); // a delayed re-read saw the dismissal land
+});
+
+test('INV: the studio gh wrapper as credential helper is the agents’ own token (accepted); any other helper is a finding; the login check runs the real gh', async () => {
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const wrap = '!/h/.local/bin/gh auth git-credential';
+  const calls = [];
+  const inv = (helperOut) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false,
+    run: (c, a) => { calls.push(c); return c === 'git' ? (helperOut ? { status: 0, stdout: helperOut } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'You are not logged into any GitHub hosts.' }; } })();
+  const ok1 = await inv(`credential.https://github.com.helper \ncredential.https://github.com.helper ${wrap}\ncredential.https://gist.github.com.helper ${wrap}\n`);
+  assert.equal(ok1.gate, 'held', JSON.stringify(ok1.findings));
+  assert.ok(calls.includes('/usr/bin/gh') && !calls.some((c) => c === 'gh'), 'the login check runs the real gh, never the wrapper on PATH');
+  const other = await inv(`credential.https://github.com.helper ${wrap}\ncredential.helper store\n`);
+  assert.equal(other.gate, 'not-held'); assert.ok(!JSON.stringify(other.findings).includes('store'), 'helper values never appear in findings');
+  assert.equal((await inv(`credential.https://github.com.helper ${wrap} --extra\n`)).gate, 'not-held'); // exact match only
 });
