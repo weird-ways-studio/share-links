@@ -343,6 +343,14 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
       await see(page, 'Tap an app'); await shot('home');
       await see(page, 'Not in the link list (restored?) -- register again'); await see(page, 'Registration not confirmed -- register again');
       assert.ok(!(await text(page)).includes('Old'), 'a void name is never shown');
+      // Codex C5b r1 #2: re-registering an app a restore removed is a rename of a listed app.
+      await page.locator('#main').getByText('Menu', { exact: true }).click();
+      await page.getByText('Register an app').click();
+      await page.locator('#short').fill('zed'); await page.locator('#name').fill('Zed two');
+      await page.getByRole('button', { name: 'Register' }).click();
+      await see(page, 'Rename zed to Zed two'); await shot('rename-restored');
+      await page.getByRole('button', { name: 'Not now' }).click();
+      await page.getByText('‹ Apps').click(); await see(page, 'Tap an app');
       assert.ok((await text(page)).includes('4 active links'), 'the missing link is not counted');
       assert.equal(await page.locator('#main b').filter({ hasText: HELLO }).count(), 1, 'a hostile display name is text');
       assert.ok(!(await text(page)).includes('Planted'), 'a hostile app_names.app is never shown');

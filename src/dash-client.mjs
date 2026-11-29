@@ -121,7 +121,7 @@ export function client(attrs, attrOk) {
     const [kind, ...f] = JSON.parse(action);
     if (kind === 'mint') return `Make a ${f[0]} link for ${f[1]}, ${f[2]} days`;
     if (kind === 'cancel') return `Cancel the link for ${(data.links.find((l) => l.id === f[0]) || {}).label || 'this person'}`;
-    if (kind === 'register') return (data.apps || []).some((a) => a.app === f[0] && !a.gone) ? `Rename ${f[0]} to ${f[1]}` : `Register ${f[0]} as ${f[1]}`;
+    if (kind === 'register') return (data.apps || []).some((a) => a.app === f[0]) ? `Rename ${f[0]} to ${f[1]}` : `Register ${f[0]} as ${f[1]}`;
     if (kind === 'pause') return 'Pause every link';
     if (kind === 'unpause') return 'Un-pause every link';
     return action; // a kind this page does not know: show exactly what is being signed

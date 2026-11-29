@@ -22,7 +22,11 @@ class Stmt {
   read() { if (this.d1.failRead?.(this.sql)) throw new Error('injected read failure'); return this.exec(); }
   async first() { return this.read().results[0] ?? null; }
   async all() { return this.read(); }
-  async run() { if (this.d1.failRun?.(this.sql)) throw new Error('injected write failure'); return this.exec(); } // C5b
+  async run() { // C5b: failRun throws; holdRun delays a write (a slow request) before it runs
+    if (this.d1.holdRun) await this.d1.holdRun(this.sql);
+    if (this.d1.failRun?.(this.sql)) throw new Error('injected write failure');
+    return this.exec();
+  }
 }
 
 export class FakeD1 {
@@ -30,7 +34,7 @@ export class FakeD1 {
     this.db = new DatabaseSync(':memory:');
     this.db.exec('PRAGMA foreign_keys = ON');
     for (const f of schemaFiles) this.db.exec(readFileSync(f, 'utf8'));
-    this.failAt = null; this.loseAck = false; this.hold = null; this.batches = 0; this.failRead = null; this.failRun = null; this.seen = [];
+    this.failAt = null; this.loseAck = false; this.hold = null; this.batches = 0; this.failRead = null; this.failRun = null; this.holdRun = null; this.seen = [];
   }
   prepare(sql) { return new Stmt(this, sql); }
   async batch(stmts) {

@@ -173,3 +173,17 @@ test('M10 for the register route (7b): the name is in LABELS, the challenge acti
   assert.ok(t.responses.filter((x) => x.text.includes(NAME)).every((x) => ['/api/challenge', '/api/overview'].includes(x.path)));
   assert.deepEqual(logs, []);
 });
+
+test('Codex r1 #1: a registry write delayed past the 10-minute bound adds nothing; the next load voids it', async () => {
+  const t = await setup();
+  t.labels.db.prepare("INSERT INTO app_names (app, name, state, claim, created_at) VALUES ('late', 'Late', 'pending', 'c', ?)")
+    .run(Date.now() - 10 * 60_000 + 300); // 0.3 s left
+  t.registry.holdRun = async (sql) => { if (sql.includes('INSERT INTO apps')) await new Promise((r) => setTimeout(r, 800)); };
+  await t.call('/api/overview', {});
+  t.registry.holdRun = null;
+  assert.ok(!apps(t).includes('late'), 'the delayed write landed nothing');
+  assert.equal(names(t)[0].state, 'pending', 'not applied');
+  await t.call('/api/overview', {});
+  assert.equal(names(t)[0].state, 'void');
+  assert.ok(!apps(t).includes('late'));
+});

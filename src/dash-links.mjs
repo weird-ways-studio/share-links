@@ -107,8 +107,10 @@ export async function applyPending({ LABELS: db, REGISTRY: reg }) {
   let left = 0;
   try { // registrations (card C5b); a failure here never stops the cancels and pauses below
     await db.prepare(`UPDATE app_names SET state = 'void' WHERE state = 'pending' AND created_at < ${NOW} - ?`).bind(MINT_STALE_MS).run();
-    for (const a of (await db.prepare("SELECT app, claim FROM app_names WHERE state = 'pending'").all()).results) {
-      await reg.prepare('INSERT INTO apps (app) VALUES (?) ON CONFLICT DO NOTHING').bind(a.app).run();
+    for (const a of (await db.prepare("SELECT app, claim, created_at FROM app_names WHERE state = 'pending'").all()).results) {
+      // The 10-minute bound is enforced by the registry write itself (Codex C5b r1 #1): a write delayed past it adds nothing.
+      await reg.prepare(`INSERT INTO apps (app) SELECT ? WHERE ${NOW} < ? ON CONFLICT DO NOTHING`).bind(a.app, a.created_at + MINT_STALE_MS).run();
+      if (!(await reg.prepare('SELECT 1 FROM apps WHERE app = ?').bind(a.app).first())) { left++; continue; } // voided on a later load
       await db.prepare("UPDATE app_names SET state = 'applied' WHERE app = ? AND claim = ? AND state = 'pending'").bind(a.app, a.claim).run();
     }
   } catch { left++; }
