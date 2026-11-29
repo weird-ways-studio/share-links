@@ -438,7 +438,8 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     else if (!(gh.status === 1 && /not logged in/i.test(`${gh.stdout || ''}${gh.stderr || ''}`))) return { github: 'inspection failed: gh auth status' };
     const apps = await all(`/orgs/${org}/installations`, (j) => j?.installations, (j) => j?.total_count);
     const owners = await all(`/orgs/${org}/members?role=admin`, (j) => (Array.isArray(j) ? j : null));
-    if (!apps || !owners) return { github: 'inspection failed: org installations or owners not read to the end' };
+    // An organization always has an owner: an empty owner list means the credential cannot see roles, not "no owners".
+    if (!apps || !owners || owners.length === 0) return { github: 'inspection failed: org installations or owners not read to the end' };
     for (const a of apps) if (!why[a.app_slug]) found.push('an App with no recorded reason');
     for (const o of owners) if (!why[o.login]) found.push('an owner with no recorded reason');
     return { github: 'accepted', gate: found.length ? 'not-held' : 'held', findings: found, ...(lostInv ? { evidenceLost: true } : {}),

@@ -544,3 +544,10 @@ test('r6 #5: X2a is held only when the new attempt waits on a pending deployment
     assert.equal(o.gate, 'not-held', why);
   }
 });
+
+test('INV: an empty owner list is an incomplete read (an organization always has an owner), never "no owners"', async () => {
+  const x = fake({ [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] });
+  const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], exists: () => false,
+    run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }) })();
+  assert.match(r.github, /inspection failed/); assert.notEqual(r.gate, 'held');
+});
