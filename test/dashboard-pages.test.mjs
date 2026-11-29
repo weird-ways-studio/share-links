@@ -282,6 +282,7 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
     c.run(1, today, 23, 2, Date.now() - 2 * 3_600_000); c.run(4, today, 4, 1, Date.now() - 864e5 / 2);
     c.run(5, today, 2, 0, Date.now() - 60_000); c.run(7, today, 0, 3, null);
     s.stats.db.exec('PRAGMA ignore_check_constraints = ON'); c.run(2, today, 1e309, 0, Date.now()); // a planted bad count
+    s.stats.db.exec('PRAGMA ignore_check_constraints = OFF');
     s.stats.db.prepare('INSERT INTO gaps (day) VALUES (?)').run(today);
     const j = s.labels.db.prepare("INSERT INTO journal (kind, token_hash, app, value, state, claim, created_at) VALUES (?, ?, ?, ?, ?, 'c', 1)");
     j.run('cancel', '6'.repeat(64), 'beat-em', 1, 'applied');

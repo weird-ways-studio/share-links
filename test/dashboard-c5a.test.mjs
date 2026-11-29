@@ -210,7 +210,8 @@ test('no script from data and no stats writes: static bans on the client and on 
   assert.ok(t.stats.seen.length >= 2 && t.stats.seen.every((sql) => /^\s*SELECT\b/i.test(sql)), t.stats.seen.join('\n'));
   for (const f of ['dashboard.mjs', 'dash-views.mjs', 'dash-links.mjs', 'dash-passkeys.mjs', 'dash-enroll.mjs', 'dash-access.mjs']) { // statically
     const src = readFileSync(new URL(`src/${f}`, root), 'utf8');
-    for (const m of src.matchAll(/STATS[\s\S]{0,300}/g)) assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP)\b/i.test(m[0].split(';')[0]), `${f}: ${m[0].slice(0, 80)}`);
+    const lines = src.split('\n'); // every line naming STATS, and the next three (a statement's SQL), carries no write verb
+    lines.forEach((l, i) => { if (l.includes('STATS')) assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP)\b/i.test(lines.slice(i, i + 4).join(' ')), `${f}:${i + 1}`); });
   }
 });
 
