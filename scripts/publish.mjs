@@ -5,6 +5,8 @@
 //   publish <app> <version>   freeze, then upload and switch the pointer (C6)
 //   rollback <app>            point back to the previous release (C6)
 //   reconcile <app>           finish or report an interrupted transaction; needs nothing but the app (C6)
+//   republish <app>           after a namespace deletion: write the committed current and previous again (C6b)
+//   recover <app> <version>   the record is lost or damaged: start again from the pushed tag (C6b; reported urgent)
 // Config (outside the repository, mode 0600): $SHARE_PUBLISH_CONFIG or ~/.config/share-links/publisher.json =
 //   { "state": "<dir>", "account": "...", "namespace": "...", "apps": { "<app>": { "repo": "<path>", "outDir": "<dir>" } } }
 // The release key comes from the caller's environment, SHARE_RELEASE_TOKEN; it is removed from the environment first.
@@ -23,8 +25,8 @@ const [cmd, app, version] = process.argv.slice(2);
 const cfgPath = process.env.SHARE_PUBLISH_CONFIG || path.join(os.homedir(), '.config/share-links/publisher.json');
 let red = redactor(token);
 try {
-  if (!['freeze', 'init', 'publish', 'rollback', 'reconcile'].includes(cmd) || !app || (['freeze', 'publish'].includes(cmd) && !version)) {
-    throw new Refused('usage: publish.mjs freeze|publish <app> <version> | init|rollback|reconcile <app>');
+  if (!['freeze', 'init', 'publish', 'rollback', 'reconcile', 'republish', 'recover'].includes(cmd) || !app || (['freeze', 'publish', 'recover'].includes(cmd) && !version)) {
+    throw new Refused('usage: publish.mjs freeze|publish|recover <app> <version> | init|rollback|reconcile|republish <app>');
   }
   if ((fs.statSync(cfgPath).mode & 0o077) !== 0) throw new Refused('the publisher config must be readable by its owner only (0600)');
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
@@ -41,10 +43,11 @@ try {
     const lk = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 }); return lock(f, spawn); };
     const w = createWriter({ state, kv: kvApi({ token, account: cfg.account, namespace: cfg.namespace }), reserve: writeLedger({ state, lock: lk, now, sleep }), lock: lk, now, sleep });
     // publish freezes first; if the source cannot be frozen, `reconcile <app>` still finishes an interrupted transaction
-    const r = await (cmd === 'init' ? w.init(app) : cmd === 'reconcile' ? w.reconcile(app)
-      : cmd === 'publish' ? w.publish(freeze({ app, version, repo: a.repo, outDir: a.outDir, state })) : w.rollback(app));
+    const frozen = () => freeze({ app, version, repo: a.repo, outDir: a.outDir, state });
+    const r = await ({ init: () => w.init(app), reconcile: () => w.reconcile(app), publish: () => w.publish(frozen()),
+      rollback: () => w.rollback(app), republish: () => w.republish(app), recover: () => w.recover(frozen()) })[cmd]();
     console.log(red(`${r.result.toUpperCase()} ${app}${r.version ? ` ${r.version}` : ''}${r.reason ? `: ${r.reason}` : ''}`));
-    process.exit(r.result === 'completed' ? 0 : r.result === 'refused' ? 2 : 3);
+    process.exit(r.result === 'completed' ? (r.urgent ? 4 : 0) : r.result === 'refused' ? 2 : 3);
   }
 } catch (e) {
   console.error(red(e instanceof Refused ? `REFUSED: ${e.message}` : `ERROR: ${String(e?.message).split('\n')[0]}`));

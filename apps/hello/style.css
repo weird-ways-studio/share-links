@@ -1,0 +1,5 @@
+:root { color-scheme: light dark; --bg: #f7f5f0; --fg: #1d1b18; --accent: #3d6b5a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1b1a18; --fg: #ece8df; --accent: #8cc7ad; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 18px/1.5 system-ui, sans-serif; }
+main { max-width: 28rem; margin: 0 auto; padding: 2rem 16px; text-align: center; }
+button { font: inherit; padding: 0.75rem 2rem; border: 0; border-radius: 999px; background: var(--accent); color: var(--bg); }

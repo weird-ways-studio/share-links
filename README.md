@@ -48,6 +48,11 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
   publisher's daily budget and per-key spacing; locks are `flock(1)` children released when the publisher dies. The
   release key comes from `SHARE_RELEASE_TOKEN` and is removed from the environment first. Fixtures only so far: the
   first live publish is card C7.
+- Card C6b (Brain task 81a0ff6b): the publisher's recovery modes (`republish <app>` after a namespace deletion,
+  `recover <app> <version>` after a lost record, reported urgent), the gate's `GET /a/<app>/manifest` (in
+  `src/serve.mjs`, sharing the entry's selection: the checker's live source of what is served),
+  `scripts/check/served.mjs` (judges what is served against the publisher's trusted record; wired into the checker in
+  C7), and `apps/hello/`, the static test app.
 - `src/inert.mjs` -- card C2: the inert Worker both Workers run until C7.
 - `scripts/history-scan.mjs` (`npm run scan-history -- refs/heads/main refs/heads/c2`) -- card C2: fails on any
   personal identity, email, secret, denied studio identifier or id shape in everything a push of those refs

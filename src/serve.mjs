@@ -46,13 +46,27 @@ export function createServe({ releases }) {
     try { const m = await readJson(`app/${app}/v/${v}`); return validManifest(m, v) ? m : null; } catch { return null; }
   };
 
-  async function entry(app) {
+  // One pointer read, then current if its manifest is readable and valid, else previous, else none. The entry and
+  // the manifest route (card C6b: the checker's live source of what is served) share this one selection.
+  async function select(app) {
     const p = await pointer(app);
-    if (!p) return incomplete();
+    if (!p) return null;
     for (const v of [p.current, p.previous]) {
-      if (v !== null && await manifest(app, v)) return redirect(`/a/${app}/v/${v}/`);
+      const m = v !== null ? await manifest(app, v) : null;
+      if (m) return { pointer: p, selected: v, manifest: m };
     }
-    return incomplete();
+    return null;
+  }
+  async function entry(app) {
+    const s = await select(app);
+    return s ? redirect(`/a/${app}/v/${s.selected}/`) : incomplete();
+  }
+  async function served(app) { // the pointer and the selected manifest's files: digests a link holder can fetch anyway
+    const s = await select(app);
+    if (!s) return incomplete();
+    const { current, previous, seq } = s.pointer;
+    return new Response(JSON.stringify({ pointer: { current, previous, seq }, selected: s.selected, files: s.manifest.files }),
+      { status: 200, headers: { 'content-type': 'application/json' } });
   }
 
   async function file(request, app, v, rawPath) {
@@ -77,6 +91,7 @@ export function createServe({ releases }) {
     const rest = new URL(request.url).pathname.slice(`/a/${app}/`.length);
     try {
       if (rest === '') return await entry(app);
+      if (rest === 'manifest') return await served(app);
       if (rest === 'version') { const p = await pointer(app); return p ? plain(200, p.current) : incomplete(); }
       const m = /^v\/([^/]+)\/(.*)$/.exec(rest);
       return m && VERSION.test(m[1]) ? await file(request, app, m[1], m[2]) : notFound();
