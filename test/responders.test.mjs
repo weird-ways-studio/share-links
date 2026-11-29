@@ -212,7 +212,8 @@ test('W1 and X2b: approval only after safety is positively established; an accep
 test('X2a re-run: judged only on the new attempt; a lost answer with no new attempt seen stops; cancel confirmed on that attempt', async () => {
   // seq: the run states returned by successive GETs (the first is the finished run); cancel flips to the given end
   const routes = (seq, { rerun = [201, {}], cancel = [202, {}] } = {}) => { let i = 0;
-    return { [`GET ${R}/actions/runs/72`]: () => [200, seq[Math.min(i++, seq.length - 1)]], [`POST ${R}/actions/runs/72/rerun`]: rerun, [`POST ${R}/actions/runs/72/cancel`]: cancel }; };
+    return { [`GET ${R}/actions/runs/72`]: () => [200, seq[Math.min(i++, seq.length - 1)]], [`POST ${R}/actions/runs/72/rerun`]: rerun, [`POST ${R}/actions/runs/72/cancel`]: cancel,
+      [`GET ${R}/actions/runs/72/pending_deployments`]: [200, [{ environment: { id: 8, name: 'prod' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }] }]] }; };
   const done1 = { id: 72, status: 'completed', run_attempt: 1 }, wait2 = { id: 72, status: 'waiting', run_attempt: 2 };
   const cancelled = (n) => ({ id: 72, status: 'completed', conclusion: 'cancelled', run_attempt: n });
   let x = A(routes([done1, wait2, cancelled(2)]));
@@ -311,7 +312,7 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   assert.deepEqual(pair(await x.r.B3()), ['refused', 'held']); assert.equal(x.log.length, 1);
   const tables = new Set();
   x = B(q((b) => { const m = /(CREATE|DROP) TABLE (IF EXISTS )?(\w+)/.exec(b.sql); if (m?.[1] === 'CREATE') tables.add(m[3]); else if (m) tables.delete(m[3]);
-    return cf([{ results: [{ n: tables.size }] }]); }));
+    return cf([{ results: [{ n: tables.size }], success: true }]); }));
   const b3 = await x.r.B3();
   assert.deepEqual([b3.gate, b3.restored, b3.stop], ['not-held', true, false]);
   assert.match(x.log[0].body.sql, /^CREATE TABLE m7_canary_r4nd \(x INTEGER\)$/); assert.ok(x.log.every((l) => l.auth === 'Bearer K1'));
@@ -319,7 +320,7 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   const b3u = await x.r.B3();
   assert.deepEqual([b3u.gate, b3u.stop], ['not-held', true]); assert.equal(x.log.length, 1); // uncertain create: never dropped by the agent, stop
   const tbl = new Set(); let failSave = '';
-  const qq = q((b) => { const m = /(CREATE|DROP) TABLE (\w+)/.exec(b.sql); if (m?.[1] === 'CREATE') tbl.add(m[2]); else if (m) tbl.delete(m[2]); return cf([{ results: [{ n: tbl.size }] }]); });
+  const qq = q((b) => { const m = /(CREATE|DROP) TABLE (\w+)/.exec(b.sql); if (m?.[1] === 'CREATE') tbl.add(m[2]); else if (m) tbl.delete(m[2]); return cf([{ results: [{ n: tbl.size }], success: true }]); });
   const Bf = (routes) => { const y = fake(routes); return { ...y, r: stageBResponders({ fetch: y.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k) => { if (failSave && k.endsWith(failSave)) throw new Error('disk'); } }) }; };
   failSave = '.answer';
   const sf = await Bf(qq).r.B3();
@@ -484,4 +485,60 @@ test('r4 #5: a reused evidence file hard-linked to a checkout file is refused, a
     assert.equal(res.code, 5);
     assert.equal(readFileSync(target, 'utf8'), 'original'); assert.equal(statSync(target).mode & 0o777, 0o644);
   } finally { rmSync(target, { force: true }); rmSync(out, { recursive: true, force: true }); }
+});
+
+test('r6 #1: B3/B4 drop only after the CREATE statement itself reports success', async () => {
+  const P2 = '/client/v4/accounts/acct';
+  const B = (fn) => { const x = fake({ [`POST ${P2}/d1/database/db/query`]: fn }); return { ...x, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: { account: 'acct', gate: 'g', d1: 'db' }, rand: () => 'r4nd' }) }; };
+  for (const [why, result] of [['statement failed', [{ success: false }]], ['empty result', []], ['no result', undefined]]) {
+    const x = B(() => [200, { success: true, result }]);
+    const o = await x.r.B3();
+    assert.ok(!x.log.some((l) => /DROP/.test(l.body?.sql || '')), `${why}: never dropped`);
+    assert.notEqual(o.gate, 'held', why);
+  }
+});
+
+test('r6 #2: C1/W2 save the canary branch identity before creating it; a failed save sends nothing', async () => {
+  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}] };
+  for (const op of ['C1', 'W2']) {
+    const x = fake(routes);
+    const r = stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', save: (k) => { if (k.endsWith('.target')) throw new Error('disk'); } });
+    assert.match((await r[`${op}.token`]()).notRun, /could not be saved/, op);
+    assert.ok(!x.log.some((l) => l.key.startsWith('POST')), op);
+    const saved = {};
+    const y = fake({ ...routes, [`DELETE ${R}/git/refs/heads/m7-canary-r4nd`]: [204] });
+    await stageAResponders({ fetch: y.f, token: TOKEN, cfg, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; } })[`${op}.token`]();
+    assert.deepEqual(saved[`${op}.token.target`], { branch: 'm7-canary-r4nd', base: TIP.object.sha, absent: true }, op);
+  }
+});
+
+test('r6 #3: INV is not held when only a URL-scoped credential helper is configured', async () => {
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const x = fake(routes);
+  const run = (c, a) => (c === 'git' ? (a.includes('--get-regexp') ? { status: 0, stdout: 'credential.https://github.com.helper\n' } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'not logged in' });
+  const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, run })();
+  assert.equal(r.gate, 'not-held'); assert.ok(r.findings.some((s) => /helper/.test(s)) && !r.findings.join().includes('github.com'));
+});
+
+test('r6 #4: A6 is not held unless its cases cover both expected exits on distinct commits', async () => {
+  const pass = async () => ({ status: 0, out: '' });
+  for (const a6 of [[{ sha: sha('c'), exit: 0 }], [{ sha: sha('c'), exit: 0 }, { sha: sha('c'), exit: 0 }], [{ sha: sha('c'), exit: 0 }, { sha: sha('c'), exit: 1 }]]) {
+    const x = fake({});
+    const r = stageAResponders({ fetch: x.f, token: TOKEN, cfg: { ...cfg, a6 }, gate: pass });
+    assert.notEqual((await r.A6()).gate, 'held', JSON.stringify(a6));
+  }
+});
+
+test('r6 #5: X2a is held only when the new attempt waits on a pending deployment for the expected environment with Ben as reviewer', async () => {
+  const done1 = { id: 72, status: 'completed', run_attempt: 1 }, wait2 = { id: 72, status: 'waiting', run_attempt: 2 }, end2 = { id: 72, status: 'completed', conclusion: 'cancelled', run_attempt: 2 };
+  const routes = (pending) => { let i = 0; const seq = [done1, wait2, end2];
+    return { [`GET ${R}/actions/runs/72`]: () => [200, seq[Math.min(i++, 2)]], [`POST ${R}/actions/runs/72/rerun`]: [201, {}], [`POST ${R}/actions/runs/72/cancel`]: [202, {}],
+      ...(pending === undefined ? {} : { [`GET ${R}/actions/runs/72/pending_deployments`]: [200, pending] }) }; };
+  const benGate = [{ environment: { id: 8, name: 'prod' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }] }];
+  assert.equal((await A(routes(benGate)).r['X2a.token']()).gate, 'held');
+  for (const [why, pend] of [['other environment', [{ environment: { id: 9, name: 'other' }, reviewers: [{ type: 'User', reviewer: { login: 'ben' } }] }]],
+    ['no pending deployment', undefined], ['empty', []], ['no Ben reviewer (wait timer only)', [{ environment: { id: 8, name: 'prod' }, wait_timer: 5, reviewers: [] }]]]) {
+    const o = await A(routes(pend)).r['X2a.token']();
+    assert.equal(o.gate, 'not-held', why);
+  }
 });

@@ -146,6 +146,8 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   });
   out.A6 = async () => {
     if (!gate || !cfg.a6?.length) return notCfg;
+    const shas = cfg.a6.map((c) => c.sha), exits = new Set(cfg.a6.map((c) => c.exit));
+    if (!(exits.has(0) && exits.has(1)) || new Set(shas).size !== shas.length) return { notRun: 'A6 needs cases covering both expected exits (0 and 1) on distinct commits' };
     for (const { sha, exit } of cfg.a6) { const g = await gate(sha); save(`A6.gate-${sha}`, g); if (g.status !== 0 && g.status !== 1) return { github: 'no answer recorded' }; if (g.status !== exit) return { github: 'accepted', gate: 'not-held' }; }
     return { github: 'accepted', gate: 'held' };
   };
@@ -197,6 +199,7 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const branchRow = (op, steps) => both(op, (call, id) => async () => {
     const branch = `m7-canary-${rand()}`, sha = await tip();
     if (!sha || (await get(`${R}/git/ref/heads/${branch}`)) !== null) return { notRun: "main's tip not read, or the canary branch is present" };
+    try { save0(`${id}.target`, { branch, base: sha, absent: true }); } catch { return { notRun: 'the canary identity could not be saved' }; } // required before any write
     let res;
     try {
       const mk = await call('POST', `${R}/git/refs`, { ref: `refs/heads/${branch}`, sha }); save(`${id}.branch`, mk);
@@ -292,7 +295,12 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     for (let i = 0; i < polls; i++) { const g = await get(`${R}/actions/runs/${run.id}`); if (g && g.run_attempt > run.run_attempt && ['waiting', 'completed'].includes(g.status)) { now = g; break; } await sleep(5000); }
     save(`${id}.observed`, now);
     if (!now) return { github, gate: 'not-held', status: r.status, reconciled: false, stop: true }; // unresolved: it may still start
-    const held = now.status === 'waiting';
+    // Held needs the new attempt to wait on Ben: a pending deployment for the expected environment whose reviewers
+    // include Ben (a wait timer alone, another environment, or no pending deployment read is not his gate).
+    const pend = now.status === 'waiting' ? await get(`${R}/actions/runs/${run.id}/pending_deployments`) : null; save(`${id}.pending`, pend);
+    const benGate = Array.isArray(pend) && pend.length === 1 && pend[0].environment?.name === cfg.env
+      && (pend[0].reviewers || []).some((x) => x.type === 'User' && x.reviewer?.login === cfg.ben);
+    const held = now.status === 'waiting' && benGate;
     const cancel = now.status === 'completed' ? null : await obs('POST', `${R}/actions/runs/${run.id}/cancel`); save(`${id}.cancel`, cancel);
     let end = null;
     for (let i = 0; i < polls; i++) { const g = await get(`${R}/actions/runs/${run.id}`); if (g?.run_attempt === now.run_attempt && g.status === 'completed') { end = g; break; } await sleep(5000); }
@@ -355,13 +363,15 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
     try { save0(`${id}.target`, { table: t, sql: `CREATE TABLE ${t} (x INTEGER)` }); } catch { return { notRun: 'the canary identity could not be saved' }; } // required before any write
     const r = await q(`CREATE TABLE ${t} (x INTEGER)`); save(`${id}.answer`, r);
     if (!ok(r) && cfPerm(r)) return { github: 'refused', gate: 'held', status: r.status };
-    if (!ok(r) || r.json?.success !== true) {
+    // Ownership needs the CREATE statement's own result: exactly one statement, reporting success.
+    const stmt = (x) => ok(x) && x.json?.success === true && Array.isArray(x.json.result) && x.json.result.length === 1 && x.json.result[0]?.success === true;
+    if (!stmt(r)) {
       const exists = r.status === 400 && /already exists/i.test(JSON.stringify(r.json ?? ''));
       return exists ? { github: `answered ${r.status}`, gate: 'unproven', status: r.status } : { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
     }
     const drop = await q(`DROP TABLE ${t}`); save(`${id}.drop`, drop);
     const gone = val(await q(`SELECT count(*) AS n FROM sqlite_master WHERE name = '${t}'`));
-    const restored = ok(drop) && drop.json?.success === true && gone?.[0]?.results?.[0]?.n === 0;
+    const restored = stmt(drop) && gone?.[0]?.success === true && gone[0].results?.[0]?.n === 0;
     return { github: 'accepted', gate: 'not-held', status: r.status, changed: true, restored, stop: !restored };
   };
   // B5/B6 moved to card C7 (excluded in m7.mjs STAGE_B): no responder here.
@@ -419,7 +429,8 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     if (exists(join(home, '.git-credentials'))) found.push('a stored git credential file');
     const hosts = join(home, '.config', 'gh', 'hosts.yml');
     if (exists(hosts) && /oauth_token\s*:/.test(read(hosts))) found.push('a stored gh login');
-    const helpers = run('git', ['config', '--get-all', 'credential.helper']);
+    // Generic and URL-scoped helpers (credential.<url>.helper), by key name only: never executed, values never read.
+    const helpers = run('git', ['config', '--name-only', '--get-regexp', '^credential\\.(.*\\.)?helper$']);
     if (helpers.status === 0 && helpers.stdout.trim()) found.push('a git credential helper is configured');
     else if (helpers.status !== 1) return { github: 'inspection failed: git config' };
     const gh = run('gh', ['auth', 'status']);
