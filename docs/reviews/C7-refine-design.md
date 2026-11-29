@@ -1,259 +1,290 @@
-# C7 refinement: service go-live with the "hello" test app (design v1.2, split into C7a and C7b)
+# C7 refinement: C7a go-live with "hello" and C7b drills and Beat-em adoption (design v1.3)
 
-Card C7 f4671293 (epic ac2d3da0, plan v5 `spec/share-links-plan-v5` @159919e sections 2.4, 2.5.6, 2.6, 2.9 steps 4-5,
-2.10, 5, 6.2). Refined 2026-11-29 (v1.1: decision 32363509 folded in; v1.2: split applied) by the refining agent against share-links `main` 06afbd9 and the stacked build branches
-build/c3b1 735595f, build/c4 b1fbcbf .. build/c4e 65c881c, build/c6a ecf59f3, build/c6 3a052a9, build/c6b e62bf06.
-This file holds **no live identifier**: no hostname, account, namespace, database or Access id, no Worker name, no
-team domain. Values marked FROM MEMORY are provider behaviour not yet seen on this account.
+Cards: C7a f4671293 (C7's id and history kept) and C7b 004e714f, split 2026-11-29 by Ben's "Yes to split c7". Epic
+ac2d3da0, plan v5 `spec/share-links-plan-v5` @159919e sections 2.4, 2.5.6, 2.6, 2.9 steps 4-5, 2.10, 5, 6.2.
+Refined 2026-11-29 against share-links `main` 06afbd9, build/c3b1 238f149, build/c4 b1fbcbf .. build/c4e 4f6bdb0,
+build/c6a ecf59f3, build/c6 3a052a9, build/c6b 2550bc1; beat-em `main` c7940de; studio-os `main` f19b816 (deny list,
+credential map). v1.1 folded in decision 32363509 (no RELEASES binding on the dashboard); v1.2 applied the split;
+v1.3 answers review r1 (section 10).
 
-**Status of the parts it rests on.** Not built: C4d d031bf78 (restore; parked on C3b-2), C5 eb3fb448 (catalog, stats,
-register an app), the second half of C4e (close-for-restore screen, final integration). Built but not merged and not
-aligned under review: C4a-C4c, C4e part 1, C6a, C6, C6b (C6b Codex r3 not run), C3b-1 Step A (r5 not run). Not run:
+This file holds **no live identifier** (hostname, account, namespace, database or Access id, Worker name, team
+domain) and **no credential location**; item names, vaults and usernames are on the cards only. FROM MEMORY marks
+provider behaviour not yet seen on this account.
+
+**Status of the parts it rests on.** Not built: C4d d031bf78 (restore; parked on C3b-2), C5 eb3fb448 (catalog,
+stats, register an app), C4e part 2 (close-for-restore screen, final integration). Built, not merged: C4a-C4c, C4e
+part 1, C6a, C6, C6b; C3b-1 Step A (build review r5 aligned at 238f149, fable, Ben's same-family exception). Not run:
 every live part of C3b-1 (Stage A/B live, Visit 3, the inert deployment, Access, live discovery, key-scope experiment,
-timer) and all of C3b-2. **Everything below that rests on one of these is marked PENDING with its source.** C7 cannot
-start before C5 and C6b are done (card links) and, through them, C4d and C3b-2.
+timer) and all of C3b-2. **Everything resting on one of these is marked PENDING with its source.** C7a waits on C5
+and C6b, and through C5 (C5 -> C4e -> C4d -> C3b-2) also on C4d and C3b-2.
 
 ## 1. Problem
 
-Nothing the studio built for share links runs anywhere yet. Both Workers exist only as the inert 404 (and only once
-C3b-1's Visit 3 runs); the gate, dashboard, enrollment, publisher, the served-manifest route and the checker's live
-digest comparison have run only on fakes; the restore order and the lost-phone stop are FROM MEMORY; and the real
-deploy config (which data each Worker is bound to) does not exist, because going real is a workflow change only Ben
-commits (DESIGN-deploy-boundary.md 4.1, step 6). Still true at every branch head above.
+Nothing built for share links runs anywhere yet. Both Workers exist only as the inert 404 (once C3b-1's Visit 3
+runs); the gate, dashboard, enrollment, publisher, the served-manifest route and the checker's live digest
+comparison have run only on fakes; the restore order and the lost-phone stop are FROM MEMORY; the real deploy config
+(which data each Worker is bound to) does not exist, because going real is a workflow change only Ben commits
+(DESIGN-deploy-boundary.md 4.1, step 6); and Beat-em's build is refused by the eligibility check as built.
 
-## 2. Outcomes (with the evidence that shows each)
+## 2. Outcomes
 
-Kept from the card ("Service go-live: real deploy (2.9 step 4), passkey registration ceremony, "hello" registered and
-published, canaries, M1-M8 live; live restore-under-traffic and reconcile drill on the deployed service before any
-friend link exists; Beat-em adoption and eligibility"), spelled out:
+### C7a (outcomes 1-7 and 12)
 
-1. **Real deploy, gated.** The workflow leaves inert only with the passing plan 2.9 step 3 report linked (share-links
-   CLAUDE.md checklist), M7 Stage A and B held (B5/B6 per outcome 7), and the deny list carrying every live id first.
-   Both Workers deploy the real code from `benculbert`'s merge and run approval. Evidence: the run link, the
-   verifier's PASS comment, the checker's live report.
-2. **Bindings exactly as designed (M8, M10).** Gate: REGISTRY (D1), STATS (D1), RELEASES (KV), REGISTRY_GENERATION,
-   OPEN_RULE; nothing else. Dashboard: LABELS, REGISTRY, STATS (D1) and **no RELEASES binding** (decision 32363509, Ben's signed
-   answer 86530ee5 on item 0c24182a, option B "Leave the version off (recommended)": the dashboard shows no game
-   version, "Friends always get the newest release"), ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL, DASHBOARD_ORIGIN, GATE_ORIGIN (https; C4c refuses a mint
-   without it), and the ENROLL_CODE secret set only by Ben. Observability and logpush off, previews off on both.
-   Evidence: the checker's binding row read with the discovery key, raw.
-3. **Storage ready before first request.** Three D1 databases hold their schema and the registry's single `state` row
-   at the deployed generation; the releases KV namespace exists. Evidence: the gate answers the error page (not a 500)
-   for a bad token; the dashboard overview loads; the workflow log shows the schema step.
-4. **Passkey enrollment live (plan 2.4, P1 e5858da2).** Ben enrolls his first passkey through the ceremony; a
-   registration without the code, with a wrong code, and from a second Access session are refused live (M7 Stage C
-   rows). Evidence: dashboard shows "passkeys: 1"; Stage C report.
-5. **hello published and registered.** The publisher freezes `hello` from a pushed `share/hello/<version>` tag (route:
-   section 4), passes eligibility, publishes live under K2 (first live KV write: PENDING C3b-1 item 5, whether the
-   release key may be used live), and Ben registers it in the dashboard (one action, M9). Evidence: publisher output,
-   `/a/hello/version` behind canary 1 equals the record (M1).
-6. **Canaries and M1-M8 live.** Ben makes canary 1 and canary 2 (shown once) and saves each where the checker reads it (where: card C7, private); the
-   checker runs live with them: M1 version match (checker only: the dashboard shows no version, decision 32363509, so
-   M1's Ben-dashboard read is reworded away); M3 (2 minutes after `completed`, a canary page load serves only the
-   new version; second release of hello); M4 (cancel canary 2: fresh token and held cookie refused within 60 s); M5 L
-   part (WebKit phone-size session; iPhone is C8); M6 (iii) live request log with the hostile fixture is a gate-change
-   item, (iv) Ben compares dashboard counts with the checker's scripted opens once; M7 Stage C live (C4 rows, reused);
-   M8 discovery and probes on real asset paths (phase `live`); M10 probe responses. The served-manifest comparison
-   (C6b judgeServed over `GET /a/<app>/manifest`) is wired into the checker and the C3b-1 timer (section 5). The live
-   open rule (OPEN_RULE fetch-site, item 466b348e) and preview-fetcher headers are observed on a real link (retro
-   6fc11834 L2). Real D1 behaviour behind the 30 s cache and authoritative reads is observed (retro cda8c314 L1): a
-   cancel seen as refused within 60 s on every gate address.
-7. **M7 Stage B rows B5/B6 proved with Ben's login (note_2026_11_28_b5b6).** Route in section 6. Until they hold, the
-   real build stays unapproved (plan 2.9 step 4); they are run first in sitting 3, before the real-run approval.
-8. **Restore drill under traffic (plan 2.6).** Ben cancels canary 2; close for restore (passkey); wait 60 s; redeploy
-   raising REGISTRY_GENERATION (Ben approves); D1 Time Travel restore of the registry to before the cancel; reconcile;
-   fenced reopen. The checker hits both canaries throughout: no success response between close + 60 s and reopen;
-   after reconcile canary 2 stays refused and canary 1 plays. Every consumed challenge names the same canonical action
-   as its journal or labels row (C4 action binding). PENDING C3b-2 (Time Travel behaviour, rollback taps) and C4d.
-9. **Lost-phone stop drill (C4 design 3.4, C4a/C4b fit).** On every discovered gate address, with a held cookie and a
-   fresh link: turn off the gate's public address, hold deploys (cancel running and waiting runs), with both orderings
-   of an approved run waiting at its deploy step and a deployment already submitted to Cloudflare; measure time to
-   refusal; record whether the address came back; report the route-off stop "unconfirmed" and the durable stop as
-   Pause everything. The measured route is written into Ben's go-live sheet (the lost-phone copy points to it).
-10. **Republish drill (C6b --republish).** PENDING C3b-2 (namespace deletion timing). If C3b-2 has run it on scratch
-    and the steps are unchanged, C7 runs only the live dry check (republish of an unchanged namespace is a no-op);
-    it never deletes the live namespace.
-11. **Beat-em adoption and eligibility.** Beat-em's build uses a relative base so its `dist/` passes eligibility
-    (today it is refused as built: root-relative `/assets/...`, `/favicon.png`; C6 design item 2); its publisher config
-    exists; its largest file passes the size cap (PENDING C3b-2 digest CPU on Free; if it does not fit, C7 and C8
-    stay blocked and a separate owner decision is filed, plan 7). Registration and the first friend link stay C8.
-12. **No friend link exists** until outcomes 1-10 hold; the only links are the two canaries.
+1. **Real deploy, gated.** The workflow leaves inert only with: the passing plan 2.9 step 3 report linked
+   (share-links CLAUDE.md checklist); M7 Stage A and B held, B5/B6 included (outcome 7); every live id on the deny
+   list first. Both Workers deploy the real code from `benculbert`'s merge and run approval. Evidence: run link,
+   verifier PASS comment, live checker report, and a scan of the run's public log against the deny list showing no
+   live value (T-k).
+2. **Bindings exactly as designed (M8, M10).** Gate: REGISTRY, STATS (D1), RELEASES (KV), REGISTRY_GENERATION,
+   OPEN_RULE; nothing else. Dashboard: LABELS, REGISTRY, STATS (D1) and **no RELEASES** (decision 32363509, Ben's
+   signed answer 86530ee5 on item 0c24182a, option B "Leave the version off (recommended)"), ACCESS_TEAM_DOMAIN,
+   ACCESS_AUD, OWNER_EMAIL, DASHBOARD_ORIGIN, GATE_ORIGIN (https; C4c refuses a mint without it), and the
+   ENROLL_CODE secret set only by Ben. Observability, logpush and previews off on both. Evidence: the checker's
+   binding row (discovery key), raw.
+3. **Storage ready, fail-closed.** The three D1 databases exist with their schema; the registry's `state` row is
+   seeded at the deployed generation **with `closed = 1`**, so the gate refuses everything until Ben's passkey reopen
+   (plan 2.6 step 5); read replication is off on the registry (src/d1-registry.mjs; GITHUB-SETTINGS.md); the releases
+   KV namespace exists. Evidence: the workflow log's creation lines; the gate refuses a canary before reopen and
+   serves after; Ben's screenshot of each database's read-replication setting (sitting 3 step 9).
+4. **Passkey enrollment live (plan 2.4, P1 e5858da2), with M7 Stage C live where it can be.** Ben enrolls his first
+   passkey. Live rows: no Access (agent, any dashboard route: refused at the edge); Access but no passkey (Ben taps
+   "Make a link" before enrolling: refused); registration before the code is set (Ben taps Continue before step 6:
+   refused). Fixture-class only, with the limit stated: a wrong code and a second Access session (C4b tests), because
+   live they need a second Access session or a deliberately wrong secret. Evidence: Ben's screenshots of the two
+   refusals, the agent's raw no-Access responses, "passkeys: 1".
+5. **hello published and registered.** hello lives in its own small studio repository (section 4); the publisher
+   freezes it from a pushed `share/hello/<version>` tag, passes eligibility and publishes live under K2 (PENDING C3b-1
+   item 5: may the release key be used live). Ben registers it (one action, M9). Evidence: publisher output; M1.
+6. **Canaries and M1-M8 live.** Ben makes canary 1 and canary 2 (30 days each; the expiry dates become wakes on the
+   card) and stores each for the checker. Then:
+   - **M1**, checker only (the dashboard shows no version, decision 32363509): `/a/hello/version` behind canary 1
+     equals the publisher's last completed release.
+   - **M2** (B, go-live): one form and one Face ID made canary 1 (Ben), and it opens on a second device (the c-box
+     checker); Ben confirms the form took one Face ID.
+   - **M3**: a second hello release; within 2 minutes of `completed` a canary page load serves only the new files.
+   - **M4**: Ben cancels canary 2 (Face ID) after the agent's "polling now"; a fresh token and a held cookie are
+     refused within 60 s on every gate address (also retro cda8c314 L1: real D1 behind the 30 s cache). Canary 2 is
+     then dead for good (no renew; cancel tombstone): C7b mints its own drill canary.
+   - **M5** L part (WebKit phone-size session); iPhone is C8.
+   - **M6** (iii) live request log with the hostile fixture is per gate change; (iv) Ben sends a screenshot of canary
+     1's counts and the agent compares them with its scripted opens.
+   - **M7 Stage C** live rows of outcome 4. **M8** discovery and probes on real asset paths (phase `live`). **M10**
+     probe responses.
+   - The judgeServed comparison over `GET /a/<app>/manifest` runs in the checker and the C3b-1 timer (section 5).
+   - OPEN_RULE fetch-site and preview-fetcher headers are observed on canary 1 (retro 6fc11834 L2, item 466b348e).
+7. **M7 Stage B rows B5/B6 proved with Ben's Access login** (section 6), while both Workers are still inert and
+   before the real-run approval (plan 2.9 step 4).
+12. **At C7a's close the only links are the two canaries** (canary 2 cancelled), read from the dashboard's link list
+    and the registry row count the checker sees.
 
-**Not proven here:** iPhone persistence and the first friend link (C8); daily-timer first scheduled firing (check
-card, C3b-1).
+### C7b (outcomes 8-11)
+
+8. **Restore drill under traffic (plan 2.6).** Ben mints a drill canary (stored for the checker), then cancels it;
+   close for restore (passkey); wait 60 s; Ben changes REGISTRY_GENERATION and re-runs the last approved run (trigger
+   FROM MEMORY: a re-run reads the current variables; observed first, before the restore); D1 Time Travel restore of
+   the registry to before the cancel; reconcile; fenced reopen. The checker hits canary 1 and the drill canary
+   throughout: no success response between close + 60 s and reopen; after reconcile the drill canary stays refused and
+   canary 1 plays; action binding holds. PENDING C3b-2 (Time Travel, rollback taps) and C4d.
+9. **Lost-phone stop drill (C4 design 3.4).** As C4 design 3.4: every gate address, held cookie and fresh link,
+   both orderings of a waiting approved run and a submitted deployment, time to refusal measured, whether the address
+   came back recorded; route-off "unconfirmed", durable stop Pause everything; measured route into the go-live sheet.
+10. **Republish check.** PENDING C3b-2; the live namespace is never deleted (dry check only).
+11. **Beat-em adoption and eligibility.** Relative base so `dist/` passes eligibility (refused as built:
+    root-relative `/assets/...`, `/favicon.png`); publisher config; largest file within the size cap (PENDING C3b-2
+    digest CPU; if it does not fit, C7b and C8 stay blocked and a separate owner decision is filed, plan 7). Fit for
+    the Beat-em change is in section 3.4.
+12b. **No friend link was made before C7b closed** (dashboard link list: canaries only). C8 is the first card that
+    may make one.
+
+Not proven in either: iPhone persistence and the first friend link (C8); the timer's first scheduled firing (check
+card).
 
 ## 3. Fit
 
-### How it runs
-- **Deploy path.** Agent PR changes `deploy/workflow/deploy.yml` (real configs, schema step, new pins only if needed);
-  Ben's own PR copies it into `.github/workflows/deploy.yml` (plan v5.1 section 12, two PRs); the independent verifier
-  runs `scripts/verify-merge.mjs` plus its own Codex review of the stored workflow; Ben approves only the linked run.
-- **Real config, provisional how-choice (Codex to check):** the key step (still the only step with the key) resolves
-  the three D1 databases by fixed names through the Cloudflare API with the deploy key (D1 Edit), creating any that is
-  absent, applies `schema/*.sql` (made idempotent: `CREATE TABLE IF NOT EXISTS`, `INSERT OR IGNORE` of the `state` row
-  at REGISTRY_GENERATION) with `wrangler d1 execute --remote`, then writes the two real configs with `jq` and deploys.
-  Why: no database id has to be copied by Ben from Cloudflare into GitHub, and the schema is applied by reviewed
-  workflow text, not pasted on a phone. Cost: the key step grows; the schema runs on every deploy (idempotent; a
-  schema *change* after go-live is a new reviewed migration step, never silent). Alternative: Ben creates the
-  databases in the Cloudflare dashboard and pastes three ids into GitHub variables (more taps, forced returns).
-  FROM MEMORY: D1 Edit covers create and execute; wrangler resolves `database_id` only from config.
-- **KV namespace:** created by the agent with the release key if C3b-1 item 5 shows the key may create namespaces
-  and is otherwise KV-only (PENDING); else Ben creates it in the dashboard. Its id becomes the GitHub variable
-  RELEASES_KV_ID (not secret), and goes on the deny list before any use (C6 design item 7).
-- **Variables Ben sets in `share-production`:** RELEASES_KV_ID, REGISTRY_GENERATION, GATE_ORIGIN, DASHBOARD_ORIGIN,
-  ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL. The agent sends every value except ACCESS_AUD in one chat message
-  (none is secret; all are already on the deny list); ACCESS_AUD Ben copies from Zero Trust. (GITHUB-SETTINGS.md
-  line 215 names REGISTRY_D1_ID and STATS_D1_ID as variables; the how-choice above removes them -- a deviation
-  for review.)
-- **Rollback:** previous Worker version in the Cloudflare dashboard (taps PENDING C3b-2); or revert PR; Pause
-  everything (one Face ID) refuses every friend; the gate's public address off (outcome 9). Releases: pointer to
-  previous (C6). The two canaries are cancellable at any time.
-- **Controls already in front:** the approval gate in the workflow (benculbert merges and approves heads), the
-  environment reviewer, the main and tag rulesets, the deny-list guard, Access in front of the dashboard, the
-  passkey on every owner action, the code-gated enrollment, the generation lock.
+### 3.1 How it runs (C7a)
 
-### Standards
-instruction.app-exposure-doors (D1 e7317075: gate door 3, dashboard door 2; recorded in share-links docs and C8 for
-Beat-em), instruction.cross-model-review-security-architecture, instruction.review-rounds-until-aligned,
-instruction.credential-vault-tier (canaries readable by the checker only; deploy key never read), instruction.public-repo-no-identifiers
-(deny list before use), policy.no-secret-location-disclosure (error pages scanned), instruction.ben-steps-phone-first,
-preference.link-beside-the-ask, instruction.orient-the-person, instruction.post-deploy-ui-walkthrough (dashboard taps on
-a phone-size browser after each deploy), instruction.timed-check-cards (anything observable only later),
-instruction.size-gates, instruction.control-must-refuse-unsafe-case (Stage B/C rows count only after real refusals),
-instruction.compliant-different-path, playbook.sprint step 4 (every C7 merge is a go-live: merging changes what
-deploys), plan v5 sections above; ADR-free repo; DESIGN-deploy-boundary.md; C4 design v6; C6 design v5. Project
-directives: share links is under studio-os; D-96 d1779690 (Beat-em) governs C8, not C7.
+- **Deploy path.** Agent PR changes `deploy/workflow/deploy.yml`, `scripts/check-workflow.mjs`,
+  DESIGN-deploy-boundary.md and the schema files; Ben's own PR copies the workflow into `.github/workflows/deploy.yml`
+  (plan v5.1 section 12); the independent verifier runs `verify-merge.mjs` plus its own review of the stored
+  workflow; Ben approves only the linked run. Every C7a merge is a go-live. The approval-gate anchor does not move
+  unless the walk from the anchor exceeds its bounds (checked at build; moving it is a workflow change in the same PR).
+- **Deploy boundary widening (named, for review):**
+  - Deploy set gains exactly `/schema/registry.sql`, `/schema/stats.sql`, `/schema/labels.sql` (by name, no glob),
+    in `DEPLOY_SET`, step 1's sparse checkout and step 2's refusal pattern.
+  - `VARS` becomes: CF_ACCOUNT_ID, GATE_WORKER_NAME, DASHBOARD_WORKER_NAME, RELEASES_KV_ID, REGISTRY_GENERATION,
+    GATE_ORIGIN, DASHBOARD_ORIGIN, ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL. Still read only by the config step,
+    which shape-checks every value (ids hex, generation digits only, origins `https://` hostnames, email shape) and
+    writes the two real configs and a seed SQL file into `deploy/out/` with `jq`/`printf`.
+  - The key step gains, before the two deploys: `wrangler d1 list --json` (pinned wrangler); if **all three**
+    databases (fixed names in the workflow text) are absent, `wrangler d1 create` each, then `wrangler d1 execute
+    --remote --file` each schema file and the seed; if all exist, it applies nothing; **any other mix fails the run**
+    with a plain message (a missing labels or registry database is data loss, never silently recreated). Then it
+    writes the database ids into the configs and deploys. Nothing in the key step prints an id (`WRANGLER_LOG=warn`;
+    output of list/create piped through `jq` only).
+  - `check-workflow.mjs`: the step count, the config-step rule ("exactly the VARS inputs"), the key-step lines and
+    the deploy-set check change with it, with tests.
+- **Schema made idempotent where it is ever re-applied:** all `CREATE TABLE` and the `CREATE UNIQUE INDEX
+  one_waiting_request` gain `IF NOT EXISTS`; labels' `INSERT INTO meta` becomes `INSERT OR IGNORE`; the registry seed
+  is `INSERT OR IGNORE INTO state (id, generation, closed, paused_all, pause_seq) VALUES (1, <generation>, 1, 0, 0)`.
+  A fixture test applies each file twice to a local SQLite database. Schema runs only at creation; a later schema
+  change is a new reviewed migration step.
+- **First real run is the proof** of the database step (no scratch run is possible without the deploy key outside
+  the workflow). It is fail-closed: the registry is seeded closed, the deploys come last, and a failure before them
+  leaves the inert Workers serving. FROM MEMORY: `d1 execute --remote --file` uses an import that may briefly make
+  the database unavailable; at creation nothing is live yet. C3b-2 may prove `d1 create/execute` on scratch first if
+  it runs a scratch workflow (noted there).
+- **KV namespace:** created by the agent with the release key if C3b-1 item 5 shows it may (PENDING); else Ben
+  creates it in the Cloudflare dashboard before sitting 3 (pre-sitting checklist). Its id goes on the deny list.
+- **Variables the agent sends Ben** (none secret, all deny-listed first): every new value except ACCESS_AUD.
+- **Rollback:** previous Worker version (taps PENDING C3b-2); revert PR; Pause everything; the gate address off; the
+  registry `closed` flag. Releases: pointer to previous. Canaries cancellable.
+- **Controls in front:** approval gate (benculbert merges and approves heads), environment reviewer, main and tag
+  rulesets, deny-list guard, Access, passkey on every owner action, code-gated enrollment, generation lock, closed
+  seed.
 
-### Threats (who, past which control, harm)
-- **T-a Leaving inert too early:** an agent or a stale run deploys real code before Stage A/B hold -> the approval gate
-  and Ben's run approval; C7 asks for the approval only with the reports linked. Harm: an ungated surface.
-- **T-b Live id committed:** ids appear in a public commit -> deny list merged first, guard on every commit.
-- **T-c Wrong bindings:** the gate bound to LABELS would put labels within reach of a hostile release; the dashboard
-  bound to RELEASES would let a dashboard break-in swap a release (KV read implies write; decision 32363509) -> the
-  binding row in the checker (exact sets: gate registry/stats/releases, dashboard labels/registry/stats), reviewed
-  workflow text.
-- **T-d Schema step misused:** the key step runs repository SQL -> SQL comes from reviewed files at the approved
-  commit; `wrangler d1 execute` runs SQL, not JS; the workflow still runs no repository code. Residual for review.
-- **T-e Enrollment hijack:** a stolen Access session enrolls -> the code only Ben can set; live Stage C refusals.
-- **T-f Canary leak:** a canary is a working link -> stored for the checker only, never printed, cancellable; only hello is reachable.
-- **T-g Restore resurrects a cancelled link:** generation lock + journal reconcile, drilled with traffic.
-- **T-h Stop that does not stop:** a submitted deployment re-enables the address -> both orderings drilled, reported
-  "unconfirmed", durable stop is Pause everything.
-- **T-i Release key reach:** wider than KV -> PENDING C3b-1 item 5; a wider reach goes to Ben, never used live first.
-- **T-j Friend link before drills:** none minted; only canaries until outcome 12.
+### 3.2 Standards
+instruction.app-exposure-doors (D1 e7317075: gate door 3, dashboard door 2), cross-model-review-security-architecture
+(tonight under Ben's same-family exception), review-rounds-until-aligned, credential-vault-tier,
+public-repo-no-identifiers, policy.no-secret-location-disclosure, ben-steps-phone-first, preference.link-beside-the-ask,
+orient-the-person, post-deploy-ui-walkthrough, timed-check-cards, size-gates, control-must-refuse-unsafe-case,
+compliant-different-path, try-native-before-custom (wrangler d1 commands, not hand-written API calls),
+repository-owner-default, principle.dry (hello has one home); plan v5; DESIGN-deploy-boundary.md; C4 design v6; C6
+design v5.
 
-### Size
-Code (tests excluded): workflow real configs and schema step ~60; idempotent schema and seed ~15; checker wiring of
-the manifest route, canaries, live phase and Stage C live rows ~90; timer wiring of the served comparison ~20; restore
-and stop drill runners ~70; Beat-em relative base and publisher config ~10. **About 265 code lines and more than one
-session** (two Ben sittings, with C3b-2 and C4d between). Past the 200-line gate and the one-session limit: a split is
-proposed below, not applied.
+### 3.3 Threats
+- **T-a** leaving inert before Stage A/B hold -> approval gate, run approval asked only with the reports linked.
+- **T-b** live id committed -> deny list merged first, guard on every commit.
+- **T-c** wrong bindings: labels in reach of the gate, or releases in reach of the dashboard (KV read implies write,
+  decision 32363509) -> exact binding sets in the checker; reviewed workflow text.
+- **T-d** schema files changed to harm data: an agent PR edits a schema file -> benculbert's code-owner review and
+  merge, the approval gate, the verifier; schema applies only at creation; harm bounded to the databases the deploy
+  already binds. SQL runs in D1, not on the runner, so "runs no repository code" holds.
+- **T-e** enrollment hijack -> the code only Ben sets; live Stage C rows.
+- **T-f** canary leak -> stored for the checker only, never printed, cancellable, hello only.
+- **T-i** release key wider than KV -> PENDING C3b-1 item 5; to Ben; never used live first.
+- **T-j** a friend link before the drills -> none minted; outcome 12 and 12b read it.
+- **T-k** public run logs carry a live value -> nothing printed by design; the agent scans the run log against the
+  deny list after the run.
+- **T-l** silent recreation after data loss -> any partial mix fails the run; all-absent creates a closed registry.
+- **T-m** the B5/B6 attempt changes Access -> section 6.
+- C7b: **T-g** restore resurrects a cancelled link (generation lock + journal, drilled under traffic); **T-h** a
+  stop that does not stop (both orderings, "unconfirmed", Pause everything).
 
-## 4. The tag-push question (hello's `share/hello/<version>` versus the `no-tags` ruleset)
+### 3.4 C7b's Beat-em Fit
+The relative base changes what Beat-em's tailnet playtest serves. Before any change, the agent reads Beat-em's
+project directives (instruction.project-directives-read-first; D-96 d1779690 governs C8). How it runs: a beat-em PR
+under beat-em's own merge rules; the playtest serves its release copy (card ebac5340), so the change reaches it only
+through beat-em's release step; walkthrough (instruction.post-deploy-ui-walkthrough) on the playtest after; rollback
+is reverting the base change. Refined fully at C7a's close (next card only).
 
-C6a freezes only from a tag `share/<app>/<version>` present on the app repository's origin (C6 design item 1).
-hello lives in share-links, whose `no-tags` ruleset (Visit 1) restricts tag creation for everyone; agents must not
-route around it. Options:
-- **A (recommended): hello moves to its own small studio repository** (`weird-ways-studio/<name>`), made by a
-  front-desk `gh.repo.create` card that Ben approves with Face ID (instruction.repository-owner-default). The agents'
-  token pushes `share/*` tags there like any app repo (Beat-em is the same shape). Why: it leaves share-links' tag lock
-  untouched, and hello then proves the real "app in another repo" path Beat-em needs. Cost: one Face ID card; hello's
-  files move out of share-links (or stay as test fixtures there).
-- B: Ben narrows the share-links tag ruleset to exclude `refs/tags/share/**`. One settings change, but it widens what
-  agents can write in the deploy repository, an access change that is his call; tags trigger no deploy (the workflow
-  runs on pushes to `main`; the environment allows `main` only), so the risk is small, but option A needs no widening.
-- C: freeze from a tag on a different remote. Rejected: it breaks C6a's "tag exists on the app's origin" rule.
-A needs no Ben decision item: making a repository by front-desk card is the standard route, and its approval is a
-step Ben takes, listed in sitting 3. B would need his decision; it is not recommended.
+### 3.5 Size
+C7a code (tests excluded): workflow ~60, check-workflow ~25, schema edits ~15, checker live phase and manifest wiring
+~90, timer wiring ~20: **about 210 lines**, and one session must also hold two workflow PRs, a build review to
+alignment, the verifier's review, live M1-M8 and Stage C. **Past the 200-line gate.** Proposed re-cut (not applied;
+a new card's launch is Ben's): **C7a-prep** (Ben-free, fixtures only: schema idempotence and its test, checker live
+phase and manifest wiring, timer wiring; ~125 lines) ahead of **C7a go-live** (workflow and check-workflow change,
+deploy, sitting 3, live evidence; ~85 lines). C7b: ~80 lines (restore and stop drill runners ~70, Beat-em ~10), one
+session plus sitting 3b.
 
-## 5. Checker wiring (from C6b, C3a-2, C3b-1)
-- `check-share.mjs` gains phase `live`: discovery as today; probes on real asset paths of hello's trusted record;
-  `GET /a/<app>/manifest` and every listed file through `/a/<app>/v/<version>/<path>` with canary 1, judged by
-  `judgeServed`; the `release digests` row stops being the accepted not-run in the C3b-1 timer once a record exists.
-- The manifest-source open item (C6/C7 notes) is settled by design (C6b item 10: a gate route behind a canary
-  cookie, no KV read, no new key); its live proof is here.
-- Canary links read per call from their private store, never printed, redacted in reports.
+## 4. The tag-push question
 
-## 6. B5/B6 with Ben's Access login (note_2026_11_28_b5b6)
-Neither agent key can read the Access application. Proof: (1) Ben, in Zero Trust as the share account, opens the
-dashboard's Access application and sends its application id in chat (an id, not a secret; deny-listed before any
-commit) and a screenshot of its policy; (2) the agent sends a no-op PUT of that application with the release key and
-then the discovery key; each must be refused (403 / Cloudflare permission error); (3) Ben re-opens the application and
-confirms it is unchanged (screenshot). An accepted PUT = not held: stop, urgent SECURITY item, real build stays
-unapproved. Until both hold, the real run is not asked for (plan 2.9 step 4). FROM MEMORY: the Access application
-endpoint path and the error code.
+C6a freezes only from `share/<app>/<version>` on the app repository's origin; hello lives in share-links, whose
+`no-tags` ruleset restricts tag creation for everyone. **A (recommended): hello moves to its own small studio
+repository**, made by a front-desk `gh.repo.create` card Ben approves with Face ID; that repository is hello's only
+home (`apps/hello/` leaves share-links; share-links' tests keep their own minimal fixtures, plainly separate). B
+(not recommended): exclude `refs/tags/share/**` from share-links' tag ruleset, an access widening on the deploy repo
+that is Ben's call; tags trigger no deploy, but A needs none. C (rejected): another remote breaks C6a's rule. A needs
+no Ben decision item; the card's Face ID is a step before sitting 3.
+
+## 5. Checker wiring
+`check-share.mjs` gains phase `live`: discovery as today; probes on real asset paths from hello's trusted record;
+`GET /a/<app>/manifest` and each listed file through `/a/<app>/v/<version>/<path>` with canary 1, judged by
+`judgeServed`; the binding sets of T-c. The C3b-1 timer stops treating `release digests` as the accepted not-run once
+a record exists. Canaries are read per call, never printed. When a canary has expired the timer reports a routine
+"canary expired: re-mint" item (the recurring step is in the go-live sheet). The manifest-source open item is settled
+by C6b item 10 (gate route, no KV read, no new key); its live proof is here.
+
+## 6. B5/B6 with Ben's Access login
+Run while both Workers are still inert. (1) Ben opens the dashboard's Access application in Zero Trust, sends its
+application id in chat (an id, deny-listed before any commit) and a screenshot of its settings and policy. (2) The
+agent first sends a GET of that application with each key (must be refused), then a PUT carrying the settings Ben's
+screenshot shows. **Only a permission-class refusal counts** (HTTP 403 with a Cloudflare authentication or
+authorization error code); a validation error or any other answer is "not run", never "held". (3) Ben re-opens and
+screenshots it unchanged. An accepted PUT = not held: Ben restores from his screenshot first, an urgent SECURITY item
+is filed, the real run stays unapproved. FROM MEMORY: the endpoint path and error codes.
 
 ## 7. Ben moments
 
-Credential item names, vaults and usernames are on card C7 only (policy.no-secret-location-disclosure; this repo is
-public).
+Kinds: go-live (each merge and run), credential (canaries), enrolled authenticator (passkey), physical (Face ID card,
+screenshots), authority. Item names, vaults and usernames are on the cards only.
 
-Kinds: go-live (step 4), credential (canaries), enrolled authenticator (passkey), physical (Face ID card), authority.
-Every merge in C7 is a go-live (merging changes what deploys). Compatible calls grouped into sitting 3; restore and
-stop drills need a second sitting because they wait on C3b-2 and C4d (section 9).
+**Before sitting 3 (checklist, the agent completes it first):** hello's repository exists and hello is tagged and
+published (K2, PENDING C3b-1 item 5); the KV namespace exists (else Ben's dashboard step, sent alone with its taps);
+every new value is on the deny list; Ben's yes to that deny-list merge (chat); the front-desk card for hello's
+repository (link and deadline, first).
 
-**Before sitting 3 (chat, one message):** (a) yes to merge the studio-os deny-list PR with the new live ids (a hook
-go-live); (b) the front-desk card for hello's repository (Face ID; it carries its own deadline, so it goes first).
+**Sitting 3 (C7a, iPhone, about 45 minutes, including waits for the verifier), by place:**
+1. *Front desk page* (if still open): approve the hello repository card.
+2. *Cloudflare Zero Trust* (share-account login): B5/B6 per section 6; copy the Application Audience tag (64 hex
+   characters; paste only into GitHub). Wait in place for "B5/B6 refused".
+3. *GitHub as benculbert*: deploy-key look (list empty); add the variables (ACCESS_AUD from the clipboard, the rest
+   from the agent's message: a named back-and-forth, one value at a time); merge the agent's PR, then your copy PR;
+   wait for the verifier's PASS; approve only the run it links.
+4. *Dashboard* (Access login): tap "Make a link" (must be refused: no passkey), screenshot; tap Add your passkey;
+   a 32-character code appears, valid 30 minutes; tap Continue once now (must be refused: code not set), screenshot.
+   Steps 4-6 stay in this one Access session.
+5. *Cloudflare dashboard*: set the dashboard Worker's secret ENROLL_CODE to the code (paste only there).
+6. *Dashboard again* (forced: the code was made there): Continue, Face ID, "passkeys: 1"; Reopen (Face ID; the
+   registry starts closed); register hello; make canary 1 (30 days).
+7. *Password manager* (forced per link: shown once, one clipboard value): save canary 1 where the card says; back to
+   the dashboard, make canary 2 (30 days) and save it the same way.
+8. *Dashboard*: when the agent says "polling now", cancel canary 2 (Face ID); later send a screenshot of canary 1's
+   counts.
+9. *Cloudflare dashboard, last* (needed twice here: the used code must be deleted after enrollment, and the read
+   replication screenshots exist only after the run made the databases): delete ENROLL_CODE; screenshot each
+   database's read-replication setting.
 
-**Sitting 3 (iPhone, about 35 minutes), by place:**
-1. *Front desk page (if the card is still open):* approve the hello repository card with Face ID.
-2. *Cloudflare Zero Trust,* signed in as the share account (the exact 1Password item, vault and username are on card C7
-   and in the private studio credential map, never in this public repo): open the dashboard's Access application; send
-   its application id and a screenshot of its policy in chat (B5/B6); copy the Application Audience tag (64 hex
-   characters; paste only into GitHub). Wait in place for the agent's "B5/B6 refused", then re-open and screenshot.
-3. *GitHub as benculbert* (your own login): deploy-key look (list must be empty); environment
-   `share-production` -> add the seven variables (ACCESS_AUD from your clipboard; the other six from the agent's chat
-   message -- a named back-and-forth between chat and GitHub, one value at a time); merge the agent's workflow PR, then
-   open and merge your own copy PR (links in the go message); wait for the verifier's PASS comment; approve only the
-   run it links. Tell the agent "done".
-4. *Dashboard* (its address in the go message; Access login with the share mailbox one-time code; mailbox login named on card C7): tap Add your passkey; a 32-character code appears (valid 30 minutes -- do steps 4-6
-   in one go).
-5. *Cloudflare dashboard* (same share-account login as step 2): Workers -> the dashboard Worker -> Settings ->
-   Variables and Secrets -> add secret ENROLL_CODE = the code (paste only there, never into chat). FROM MEMORY.
-6. *Dashboard again* (forced return: the code was made there): Continue -> Face ID; check "passkeys: 1". Then register
-   "hello" (Face ID). Make canary 1 (14 days, label "canary 1", Face ID); the link is shown once.
-7. *Password manager* (forced return per link: the link is shown once and the clipboard holds one value): new item
-   for canary 1 (item and vault named on card C7), field credential = the link (an https address ending
-   in `/a/hello/?s=` and 22 letters, digits, `-` or `_`); never into chat. Back to the dashboard, make canary 2, save
-   it the same way. The agent records both item names in the private studio credential map once they exist.
-8. *Cloudflare dashboard, last:* delete the used ENROLL_CODE secret (the page reminds you). Tell the agent "done";
-   the agent then runs M1-M8 live and reports.
+**Sitting 3b (C7b, after C3b-2 and C4d, about 25 minutes):** mint and save the drill canary; restore drill (cancel it;
+close for restore; change REGISTRY_GENERATION and re-run the run the agent names; Time Travel restore, taps PENDING
+C3b-2; reopen); stop drill (address off and on as directed; hold deploys in the GitHub app). Written in full at C7a's
+close.
 
-**Sitting 3b (after C3b-2 and C4d; about 20 minutes):** restore drill (cancel canary 2; close for restore with Face
-ID; approve the generation redeploy in GitHub; run the Time Travel restore in Cloudflare -- taps PENDING C3b-2;
-reopen with Face ID) and the stop drill (turn the gate's address off and on as the agent directs; hold deploys in the
-GitHub app). The agent writes the measured stop route into the go-live sheet.
+**Recurring:** re-mint a canary when it expires (the timer files a routine item); written into the go-live sheet.
+**Conditional:** a not-held Stage B/C row, a wider release-key reach, or digest CPU not fitting comes as an urgent
+item with a recommendation.
 
-**Conditional:** any not-held Stage B/C row, a wider release-key reach, or digest CPU not fitting comes as an urgent
-item with a recommendation. Ben-free otherwise.
-
-## 8. Pending (by source)
-- C3b-1: Stage A/B live results; Visit 3 and the inert deployment; Access attached; the plan 2.9 step 3 report;
-  item 5 release-key scope (may C7 use the key live; may the agent create the KV namespace); workers.dev subdomain.
-- C3b-2: digest CPU on Free and the size cap; quota fail-closed; KV namespace deletion timing (republish drill);
-  D1 Time Travel behaviour; rollback taps.
-- C4d / C4e part 2: restore flow and its screen; final integration.
-- C5: catalog, stats, register an app (outcome 5's registration step). (Settled: no RELEASES on the dashboard,
-  decision 32363509.)
-- C6b: Codex r3 and merge; judgeServed and the manifest route as merged.
-- C3b-1 timer: first scheduled firing (check card).
+## 8. Pending
+- C3b-1: Stage A/B live; Visit 3 and the inert deployment; Access attached; the plan 2.9 step 3 report; item 5
+  release-key scope; workers.dev subdomain.
+- C3b-2: digest CPU and the size cap; quota fail-closed; namespace deletion timing; Time Travel; rollback taps.
+- C4d, C4e part 2: restore flow, screen, reopen route (C7a's step 6 Reopen uses it). C5: catalog, stats, register.
+  C6b: merge.
+- Capture b19a0ce0: until it lands every merge uses the bypass-merge-and-reject-run step.
 
 ## 9. Split (applied 2026-11-29)
+Ben, chat 2026-11-29, "Yes to split c7" (relayed by the coordinator), answering "Split C7 in two, run in this order,
+both finished before any friend link? C7a, go-live with the hello test app; C7b, drills and getting Beat-em ready."
+C7a holds outcomes 1-7 and 12; C7b holds 8-11 and 12b; C8 depends on C7b. Why the split helps: it separates the
+size and the two Ben sittings (sitting 3, sitting 3b). It does not separate dependencies: C7a also waits on C4d and
+C3b-2 through C5.
 
-Ben, chat 2026-11-29, "Yes to split c7" (relayed by the coordinator), answering "Split C7 in two, run in this
-order, both finished before any friend link? C7a, go-live with the hello test app; C7b, drills and getting Beat-em
-ready." C7a keeps card C7's id (f4671293) and holds outcomes 1-7 and 12; C7b is a new card (004e714f) holding
-outcomes 8-11 verbatim, depending on C7a, C3b-2 and C4d; C8 depends on C7b. Each outcome is on exactly one card.
-Outcome 12 (no friend link) is met only when C7b also closes. Dependency note: C5 depends on C4e, whose part 2 waits
-on C4d and so on C3b-2, so C7a also waits on those through C5; the split still separates the size and the two
-Ben sittings (sitting 3 is C7a's, sitting 3b is C7b's).
+## 10. Changes in v1.3 (review r1, REVIEW-fable-C7-refine-r1.md)
 
-As proposed:
-- **C7a go-live:** outcomes 1-7 and 12 (real workflow, storage, deploy, enrollment, hello published and registered,
-  canaries, M1-M8 live, B5/B6, checker and timer wiring). ~185 code lines, one session plus sitting 3.
-  Needs C5, C6b, C3b-1 done.
-- **C7b drills and Beat-em adoption:** outcomes 8-11 (restore under traffic, stop drill, republish check, Beat-em
-  relative base, publisher config and eligibility). ~80 code lines, one session plus sitting 3b. Needs C7a, C3b-2, C4d.
-  Still before any friend link (C8 depends on C7b).
-Why: the drills wait on two cards C7a does not need, so one card would hold the go-live for them; each half delivers
-something that works on its own.
+| r1 # | Class | Change |
+|---|---|---|
+| 1 | fix-now | 3.1 names the widened deploy set by file, the new VARS, step and check-workflow changes, DESIGN change, anchor rule; T-d says who could change a schema file and past which controls |
+| 2 | fix-now | 3.1 lists every statement made idempotent, including `meta` and the index, the closed `state` seed, and a twice-applied fixture test |
+| 3 | fix-now | Outcome 4 names live versus fixture-class Stage C rows with Ben's two taps; outcome 6 adds M2, M4's cancel with the "polling now" cue, M6 (iv)'s screenshot; canary 2 is consumed by M4 and C7b mints its own drill canary; sitting 3 steps 4, 6, 8 |
+| 4 | fix-now | Outcome 12 is now evidenced at C7a's close (canaries only); C7b carries 12b |
+| 5 | gap | Partial database mix fails the run; all-absent creates a closed registry (T-l) |
+| 6 | gap | wrangler d1 commands, schema only at creation, generation digits-checked, first run fail-closed; scratch proof noted for C3b-2 |
+| 7 | gap | T-k and the run-log scan in outcome 1's evidence |
+| 8 | gap | Section 6: inert, GET then PUT, permission-class refusals only, restore from screenshot |
+| 9 | gap | Canaries 30 days, expiry wakes, timer's routine re-mint item, recurring step |
+| 10 | gap | Read replication in outcome 3's evidence (Ben's screenshot, step 9) |
+| 11 | gap | Commits refreshed; beat-em and studio-os added; C3b-1 status corrected |
+| 12 | gap | Section 3.4 Fit for the Beat-em change |
+| 13 | gap | Size recounted at ~210; C7a-prep / C7a go-live re-cut proposed (not applied) |
+| 14 | gap | Pre-sitting checklist; split reason corrected; generation trigger defined and observed first (C7b) |
+| 15 | later | Step 9's return trip reason stated; 45 minutes |
+| 16 | later | hello's one home is its own repository |
