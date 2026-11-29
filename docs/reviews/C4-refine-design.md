@@ -128,16 +128,16 @@ page (C5); the publisher (C6); iPhone persistence (C8).
   requests, challenges, journal, restore flows), `STATS` (D1, read; C5). No KV. Variables: `ACCESS_TEAM_DOMAIN`,
   `ACCESS_AUD`, `OWNER_EMAIL`, `DASHBOARD_ORIGIN` (relying-party id and expected origin; never from the request),
   `REGISTRY_GENERATION` (the same value the gate gets in the same run). Secret `ENROLL_CODE`, set only by Ben.
-- **Deploy path**: none in C4; both Workers stay inert. Going real is a workflow change; C4 proposes folding it into
-  C7's (one visit for Ben, not two). That changes plan 6.2's list ("C4 going real for the dashboard"), so it is part
-  of the plan change in section 9, not assumed.
+- **Deploy path**: none in C4; both Workers stay inert. C4's merge carries one workflow change (the package pins,
+  below), as plan 6.2 lists; the dashboard's real config is C7's workflow change.
 - **Dependencies**: `@simplewebauthn/server` 14.0.3 and `jose` 6.2.12, the versions the front desk runs in a Worker
   (instruction.try-native-before-custom; the hand-written alternative is about 130 lines of new cryptographic
   parsing). Installed with `sandbox-run --net` and `npm install --ignore-scripts`; the lockfile is reviewed whole.
-  **Transition, stated:** the workflow pins the package files' hashes, so after C4's merge every deploy run refuses
-  at the pin step (before the key step; fail-closed) until C7's workflow change. Nothing needs a deploy in between:
-  both Workers are inert, and Cloudflare-side rollback (plan 2.6) does not use the workflow. C7 owns the new pins,
-  the lockfile review, the bundling evidence under the pinned toolchain and the paired config change (noted on C7).
+  **Transition (corrected at build, 2026-11-28):** the repo's own workflow tests require the reviewed workflow's
+  package pins to equal the committed package files, so adding the packages is a workflow change in C4 itself: the
+  agent's PR moves the pins in `deploy/workflow/deploy.yml` (build/c4 642e8e7) and Ben's copy PR follows, as plan
+  6.2 already lists for C4. Only the pins change; both Workers stay inert until C7, which still owns the dashboard's
+  real config.
 - **Two databases, no shared transaction.** Within one database each step is one D1 `batch` (all statements commit
   or none). A conditional statement that matches no row does not fail a batch, so every guarded batch has **exactly
   one guard, on one row, as its first statement**: it sets a fresh random, single-use claim value only if every
@@ -418,7 +418,7 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
   any link in one tap", removes renewal from M4 and from plan 2.2.4, and states that an expiring friend gets a new
   link. Recommendation: drop (Ben chose the simpler design; a new link is one sheet and one Face ID). C4c cannot be
   Defined until he answers; C4a, C4b and C4d do not depend on it.
-- The plan change, for Ben with the split: C4 replaced by C4a-C4e in order; plan 6.2's "C4 going real" moved to C7;
+- The plan change, for Ben with the split: C4 replaced by C4a-C4e in order; the dashboard's real config stays in C7 (C4 carries only the pin change);
   plan 2.6 gains the lost-phone route of 3.4; plan 2.6's restore steps gain the durable protocol of 3.1.
 - C3b-1 (open, card in sprint): Access attached and probed; release and discovery keys shown unable to write a
   Worker secret or script. C4a and C4b cannot be Defined before this result (D9).
