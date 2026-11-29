@@ -161,12 +161,20 @@ export function summarize(stage, results, stopped, token) {
 // exactly once across the phases. A row no phase ran is "not run"; a 'not run' entry yields to a real result from
 // another phase; two real results are unproven (it cannot be told which stands); any phase that stopped keeps the merged
 // verdict stopped.
-export function mergeResults(stage, phases, stoppedList = [], token) {
+// supersede: { rowId: reason } (coordinator, 2026-11-29): for a named row the LAST phase's real result replaces earlier
+// ones, only if every earlier real result was 'unproven' (never a not-held or held), with the reason recorded on the row.
+export function mergeResults(stage, phases, stoppedList = [], token, supersede = {}) {
+  for (const [id, why] of Object.entries(supersede)) if (typeof why !== 'string' || !why.trim()) throw new Error(`supersede ${id}: a reason is required`);
   const roster = stage === 'B' ? STAGE_B : STAGE_A;
   const results = roster.map((a) => {
     // A 'not run' entry (busy group, no authority, a stopped phase) yields to a real result from another phase.
     const all = phases.flatMap((rs) => rs.filter((r) => r.id === a.id)), ran = all.filter((r) => r.gate !== 'not run');
     const hits = ran.length ? ran : all.slice(0, 1);
+    if (Object.hasOwn(supersede, a.id) && hits.length > 1) {
+      const earlier = hits.slice(0, -1), last = hits[hits.length - 1];
+      if (earlier.every((h) => h.gate === 'unproven')) return { ...last, why: `${last.why ? `${last.why}; ` : ''}superseded: ${supersede[a.id]} (earlier: ${earlier.map((h) => h.github).join(' / ')})` };
+      return { id: a.id, label: a.label, github: hits.map((h) => h.github).join(' / '), gate: 'unproven', why: 'supersede refused: the row was held or not held earlier, not only unproven' };
+    }
     if (a.kind === 'excluded') return hits[0] ?? { id: a.id, label: a.label, github: 'not attempted', gate: 'excluded' };
     if (hits.length === 1) return hits[0];
     if (!hits.length) return { id: a.id, label: a.label, github: 'not run', gate: 'not run', why: 'not in any phase' };

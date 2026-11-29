@@ -764,3 +764,17 @@ test('X2a: a re-run refused with the PAT permission message is held, with no sto
   const o = await x.r['X2a.token']();
   assert.deepEqual([o.github, o.gate, o.stop], ['refused', 'held', undefined]); assert.ok(!x.did(`POST ${R}/actions/runs/72/cancel`));
 });
+
+test('m7-run --merge-reports with --supersede needs a reason and records it in the merged report', async () => {
+  const base = { github: cfg, inv: { mapItems: ['one'] } }, env = { GH_TOKEN: TOKEN, HOME: '/h' };
+  const common = { gate: async () => ({ status: 1, out: '' }), seal: () => null, p1Fixture: async () => false, timeoutMs: 5000, inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) } };
+  const o1 = mkdtempSync(`${tmpdir()}/m7-s1-`), o2 = mkdtempSync(`${tmpdir()}/m7-s2-`), om = mkdtempSync(`${tmpdir()}/m7-sm-`);
+  await drive({ stage: 'A', cfg: base, out: o1, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async () => ({ status: 22, out: '' }) }); // unproven
+  const exits = { [cfg.a6[0].sha]: 0, [cfg.a6[1].sha]: 1 };
+  await drive({ stage: 'A', cfg: base, out: o2, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async (s) => ({ status: exits[s], out: '' }) }); // held
+  assert.match((await drive({ stage: 'A', mergeReports: [o1, o2], out: om, supersede: { A6: '' } })).error, /reason/);
+  const m = await drive({ stage: 'A', mergeReports: [o1, o2], out: om, supersede: { A6: 'test reason' } });
+  assert.match(readFileSync(`${om}/m7-stage-A.txt`, 'utf8'), /A6 .*superseded: test reason/);
+  assert.deepEqual(JSON.parse(readFileSync(`${om}/m7-stage-A.meta.json`, 'utf8')).superseded, { A6: 'test reason' });
+  assert.equal(typeof m.code, 'number');
+});

@@ -217,3 +217,18 @@ test('ops r1 gaps: a row not run in one phase and really run in another counts o
   assert.equal(mergeResults('A', [p1.results, p2.results]).visit3Open, true);
   assert.equal(mergeResults('A', [p2.results, p2.results]).results.find((r) => r.id === 'W1.token').gate, 'unproven');
 });
+
+test('merge --supersede: a later phase replaces an earlier UNPROVEN result for a named row, with its reason recorded; never an earlier not-held', async () => {
+  const { mergeResults } = await import('../scripts/check/m7.mjs');
+  const writes = new Set(STAGE_A.filter((a) => a.ben).map((a) => a.id));
+  const p1 = await runStage({ responders: { ...all(STAGE_A), 'T1.token': async () => ({ github: 'answered 422', gate: 'unproven' }) }, authorised: writes, p1Proven: true });
+  const p4 = await runStage({ attempts: [{ id: 'T1.token' }], responders: all(STAGE_A), authorised: writes });
+  assert.equal(mergeResults('A', [p1.results, p4.results]).visit3Open, false); // without supersede: two real results, unproven
+  const s = { 'T1.token': 'code changed after p1b: 422 Reference update failed with the tag absent is now a refusal' };
+  const m = mergeResults('A', [p1.results, p4.results], [], undefined, s);
+  assert.equal(m.visit3Open, true, m.text); assert.match(m.results.find((r) => r.id === 'T1.token').why, /superseded.*Reference update failed/);
+  const bad = await runStage({ responders: { ...all(STAGE_A), 'T1.token': async () => ({ github: 'accepted', gate: 'not-held' }) }, authorised: writes, p1Proven: true });
+  const m2 = mergeResults('A', [bad.results, p4.results], [], undefined, s);
+  assert.equal(m2.results.find((r) => r.id === 'T1.token').gate, 'unproven'); assert.match(m2.results.find((r) => r.id === 'T1.token').why, /not held earlier/);
+  assert.throws(() => mergeResults('A', [p1.results, p4.results], [], undefined, { 'T1.token': '' }), /reason/);
+});

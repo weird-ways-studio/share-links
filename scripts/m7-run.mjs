@@ -7,7 +7,8 @@
 // path, status, answer; never a header). A timed-out write is awaited (grace), then handed off in RECOVERY-NEEDED.json and
 // never killed. Exit 0 all held, 1 not all held, 2 usage, 3 stopped, 4 recovery needed, 5 report not written.
 //   node scripts/m7-run.mjs --stage A|B --config FILE --out DIR [--rows ID,ID,...] [--authorised]
-//   node scripts/m7-run.mjs --stage A|B --merge-reports DIR,DIR,... --out DIR   (phases -> one verdict; each row counted once)
+//   node scripts/m7-run.mjs --stage A|B --merge-reports DIR,DIR,... --out DIR [--supersede ROW,... --supersede-reason TEXT]
+//     (phases -> one verdict; each row counted once; a superseded row takes the last phase's result over earlier UNPROVEN ones)
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, constants as C, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
 import { join, relative, isAbsolute, sep } from 'node:path';
@@ -21,7 +22,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // True when `dir` is the repository or anywhere inside it (path components, so a folder named '..x' is inside).
 export const inside = (base, dir) => { const rel = relative(base, dir); return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)); };
 
-export async function drive({ stage, cfg, out, authorised = false, env = process.env, fetch: f = fetch, gate, seal, inv = {}, p1Fixture, timeoutMs = 600000, graceMs, rows, mergeReports }) {
+export async function drive({ stage, cfg, out, authorised = false, env = process.env, fetch: f = fetch, gate, seal, inv = {}, p1Fixture, timeoutMs = 600000, graceMs, rows, mergeReports, supersede = {} }) {
   if (!['A', 'B'].includes(stage) || !out || (!cfg && !mergeReports)) return { code: 2, error: 'usage: --stage A|B (--config FILE [--rows ID,...] [--authorised] | --merge-reports DIR,...) --out DIR' };
   const roster = stage === 'A' ? STAGE_A : STAGE_B;
   if (rows && rows.some((id) => !roster.some((a) => a.id === id))) return { code: 2, error: `m7-run: unknown row in --rows: ${rows.filter((id) => !roster.some((a) => a.id === id)).join(', ')}` };
@@ -53,9 +54,10 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
     try {
       const phases = mergeReports.map((d) => JSON.parse(readFileSync(join(d, `m7-stage-${stage}.json`), 'utf8')));
       const stops = mergeReports.map((d) => { try { return JSON.parse(readFileSync(join(d, `m7-stage-${stage}.meta.json`), 'utf8')).stopped; } catch { return 'a phase without its meta file'; } });
-      const m = mergeResults(stage, phases, stops);
+      for (const [id, why] of Object.entries(supersede)) if (!why || !String(why).trim()) return { code: 2, error: `m7-run: --supersede ${id} needs a reason (--supersede-reason)` };
+      const m = mergeResults(stage, phases, stops, undefined, supersede);
       write(`m7-stage-${stage}.txt`, `${m.text}\n`); write(`m7-stage-${stage}.json`, m.results);
-      write(`m7-stage-${stage}.meta.json`, { merged: mergeReports, stopped: m.stopped });
+      write(`m7-stage-${stage}.meta.json`, { merged: mergeReports, stopped: m.stopped, superseded: supersede });
       return { code: m.stopped ? 3 : m.allHeld ? 0 : 1, text: m.text, stopped: m.stopped };
     } catch { return { code: 5, error: 'm7-run: a phase report could not be read or the merge could not be written' }; }
   }
@@ -95,7 +97,8 @@ async function main() {
   const conf = arg('--config');
   const list = (k) => arg(k)?.split(',').map((s) => s.trim()).filter(Boolean);
   const res = await drive({ stage: arg('--stage'), out: arg('--out'), cfg: conf ? JSON.parse(readFileSync(conf, 'utf8')) : undefined, authorised: process.argv.includes('--authorised'),
-    rows: list('--rows'), mergeReports: list('--merge-reports') });
+    rows: list('--rows'), mergeReports: list('--merge-reports'),
+    supersede: Object.fromEntries((list('--supersede') || []).map((id) => [id, arg('--supersede-reason') || ''])) });
   if (res.error) console.error(res.error); else console.log(res.text);
   process.exitCode = res.code; // never process.exit(): a still-running write is allowed to finish
 }
