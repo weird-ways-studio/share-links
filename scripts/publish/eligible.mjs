@@ -9,7 +9,7 @@ const TEXT = /\.(html|js|mjs|css|json|svg|txt)$/;
 const NAMESPACES = ['http://www.w3.org/2000/svg', 'http://www.w3.org/1999/xlink', 'http://www.w3.org/1999/xhtml',
   'http://www.w3.org/XML/1998/namespace'];
 const URL_RE = /\b(?:https?|wss?):\/\/[^\s"'`<>()\\]*/gi;
-const PROTO_REL = /["'`(=]\s*(\/\/[A-Za-z0-9-]+\.[A-Za-z0-9.-]+)/g; // a quoted or url()'d //host anywhere in a text file
+const PROTO_REL = /["'`(=]\s*(\/\/[^\s"'`)/\\]+)/g; // a quoted, url()'d or assigned //<any host> anywhere in a text file
 const REFUSED = [['service worker', /navigator\s*\.\s*serviceWorker/], ['importScripts', /\bimportScripts\b/],
   ['new Worker', /\bnew\s+(?:Shared)?Worker\b/], ['SharedWorker', /\bSharedWorker\b/], ['WebSocket', /\bWebSocket\b/],
   ['EventSource', /\bEventSource\b/], ['RTCPeerConnection', /\bRTCPeerConnection\b/], ['sendBeacon', /\bsendBeacon\b/],

@@ -97,6 +97,15 @@ test('refused: a frozen copy altered on disk', () => {
   refuses(() => run('1'), /different bytes or source/);
   fs.writeFileSync(path.join(state, 'frozen/hello/1/pad.js'), 'x'); // a planted file making the regular-file count match
   refuses(() => run('1'), /different bytes or source/);
+  fs.rmSync(path.join(state, 'frozen/hello/1'), { recursive: true }); run('1'); // rebuilt from git
+  const moved = path.join(root, 'moved-copy');
+  fs.renameSync(path.join(state, 'frozen/hello/1'), moved);
+  fs.symlinkSync(moved, path.join(state, 'frozen/hello/1')); // the whole frozen directory replaced by a link to an intact copy
+  refuses(() => run('1'), /different bytes or source/);
+  fs.rmSync(path.join(state, 'frozen/hello/1'));
+  fs.renameSync(path.join(state, 'frozen/hello'), path.join(root, 'moved-app'));
+  fs.symlinkSync(path.join(root, 'moved-app'), path.join(state, 'frozen/hello'));
+  refuses(() => run('1'), /not a plain directory/);
 });
 
 test('refused: an ineligible release, with its reasons, and nothing frozen or recorded', () => {

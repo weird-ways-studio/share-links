@@ -62,7 +62,10 @@ export function freeze({ app, version, repo, outDir, state, sizeCap }) {
   if (known && JSON.stringify(known) !== JSON.stringify(id)) refuse(`version ${version} was published before with a different identity`);
   const dir = path.join(state, 'frozen', app, version), src = path.join(state, 'frozen', app, `${version}.source.json`);
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
-  if (fs.existsSync(dir)) {
+  const realDir = (d) => { try { return fs.lstatSync(d).isDirectory(); } catch { return false; } };
+  if (![path.join(state, 'frozen'), path.dirname(dir)].every(realDir)) refuse('the frozen store is not a plain directory');
+  if (fs.existsSync(dir) || fs.lstatSync(dir, { throwIfNoEntry: false })) {
+    if (!realDir(dir)) refuse(`a frozen copy of ${version} exists with different bytes or source`);
     const kinds = fs.readdirSync(dir, { recursive: true }).map((p) => [p, fs.lstatSync(path.join(dir, p))]);
     const held = kinds.filter(([, st]) => st.isFile()), odd = kinds.some(([, st]) => !st.isFile() && !st.isDirectory());
     const same = !odd && fs.existsSync(src) && fs.readFileSync(src, 'utf8') === JSON.stringify(id) && held.length === files.size
