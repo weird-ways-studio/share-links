@@ -18,15 +18,18 @@ const BEN = at('ben');
 const env0 = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: 'aud-1', OWNER_EMAIL: BEN, DASHBOARD_ORIGIN: ORIGIN };
 
 // The stub action: one row in a test-only table, conditional on the claim (the shape every real action follows).
+// A note of 'skip' makes the effect match no row (a legal zero-row statement), to prove that is never success.
 const STUB = { noop: { fields: ['note'], completion: (db, claimed, f) => ({ effect: 0, statements: [
-  db.prepare(`INSERT INTO noop_log (note) SELECT ? WHERE ${claimed.sql}`).bind(f.note, ...claimed.params)] }) } };
+  db.prepare(`INSERT INTO noop_log (note, claim) SELECT ?, ? WHERE ${claimed.sql} AND ? <> 'skip'`)
+    .bind(f.note, claimed.claim, ...claimed.params, f.note)],
+  confirm: db.prepare('SELECT 1 FROM noop_log WHERE claim = ?').bind(claimed.claim) }) } };
 
 async function setup() {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256' };
   const keys = createLocalJWKSet({ keys: [jwk] });
   const db = new FakeD1(new URL('schema/labels.sql', root));
-  db.db.exec('CREATE TABLE noop_log (note TEXT NOT NULL)');
+  db.db.exec('CREATE TABLE noop_log (note TEXT NOT NULL, claim TEXT NOT NULL)');
   const pk = await softPasskey();
   db.db.prepare('INSERT INTO passkeys (id, public_key, counter, created_at) VALUES (?, ?, 0, 1)').run(pk.id, pk.cose);
   let clock = Date.now();
@@ -157,6 +160,29 @@ test('faults: a failed batch leaves nothing and the challenge reusable; a lost a
   t.db.loseAck = true;
   assert.equal((await t.act(c, await t.sign(c))).status, 200, 'committed: read-back finds our claim');
   assert.equal(t.rows(), 1);
+});
+
+test('expiry is judged at commit by the database clock: a submission stalled past expiry is refused', async () => {
+  const t = await setup();
+  const c = await t.challenge();
+  const resp = await t.sign(c);
+  t.db.hold = async () => { // the request passed every early check; the challenge expires before its batch runs
+    t.db.db.prepare('UPDATE action_challenges SET expires_at = ? WHERE id = ?').run(Date.now() - 1, c.id);
+    t.db.hold = null;
+  };
+  assert.equal((await t.act(c, resp)).status, 403);
+  assert.equal(t.rows(), 0);
+  assert.equal(t.db.db.prepare('SELECT used FROM action_challenges WHERE id = ?').get(c.id).used, 0);
+});
+
+test('a completion effect that matches no row is never success, with or without the acknowledgement', async () => {
+  for (const loseAck of [false, true]) {
+    const t = await setup();
+    const c = await t.challenge({ note: 'skip' });
+    t.db.loseAck = loseAck;
+    assert.equal((await t.act(c, await t.sign(c), { note: 'skip' })).status, 403, `loseAck ${loseAck}`);
+    assert.equal(t.rows(), 0);
+  }
 });
 
 test('Stage C rows for owner actions: negatives refused, positive accepted (outcome 7)', async () => {

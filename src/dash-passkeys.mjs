@@ -10,9 +10,12 @@ export const CHALLENGE_MS = 120_000;
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-// actions: { kind: { fields: [name, ...], completion(db, claimed, fields) -> { statements, effect } } }: statements
-// are prepared D1 statements, each conditional on `claimed` (an SQL condition with its two parameters); effect is
-// the index of the one-row completion effect among them.
+// actions: { kind: { fields: [name, ...], completion(db, claimed, fields) -> { statements, effect, confirm } } }:
+// statements are prepared D1 statements, each conditional on `claimed` (an SQL condition with its two parameters;
+// claimed.claim is the claim value); effect is the index of the one-row completion effect among them; confirm is a
+// statement that returns a row only if that effect, stamped with claimed.claim, is durable (the lost-reply check).
+// Time inside a guard is the database's clock at commit, never a time read earlier in the request.
+const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 // Canonical bytes: a JSON array in the fixed field order; the submitted object must hold exactly those fields.
 export function canonicalAction(actions, kind, fields) {
   const spec = Object.hasOwn(actions, kind) ? actions[kind] : null;
@@ -59,13 +62,14 @@ export async function authorizeAction(db, actions, { session, challengeId, kind,
   if (!result.verified || !result.authenticationInfo.userVerified) return { ok: false, why: 'bad_assertion' };
 
   const claim = hex(16);
-  const claimed = { sql: 'EXISTS (SELECT 1 FROM action_challenges WHERE id = ? AND claim = ?)', params: [challengeId, claim] };
+  const claimed = { sql: 'EXISTS (SELECT 1 FROM action_challenges WHERE id = ? AND claim = ?)', params: [challengeId, claim],
+    claim };
   const done = actions[kind].completion(db, claimed, fields);
   const batch = [
-    db.prepare(`UPDATE action_challenges SET used = 1, claim = ?1, committed_at = ?2
-      WHERE id = ?3 AND used = 0 AND expires_at > ?2 AND sub = ?4 AND iat = ?5 AND action = ?6
-        AND cred_rev = (SELECT cred_rev FROM meta WHERE id = 1) AND EXISTS (SELECT 1 FROM passkeys WHERE id = ?7)`)
-      .bind(claim, now, challengeId, session.sub, session.iat, action, key.id),
+    db.prepare(`UPDATE action_challenges SET used = 1, claim = ?1, committed_at = ${NOW_SQL}
+      WHERE id = ?2 AND used = 0 AND expires_at > ${NOW_SQL} AND sub = ?3 AND iat = ?4 AND action = ?5
+        AND cred_rev = (SELECT cred_rev FROM meta WHERE id = 1) AND EXISTS (SELECT 1 FROM passkeys WHERE id = ?6)`)
+      .bind(claim, challengeId, session.sub, session.iat, action, key.id),
     db.prepare(`UPDATE passkeys SET counter = ?1 WHERE id = ?2
       AND EXISTS (SELECT 1 FROM action_challenges WHERE id = ?3 AND claim = ?4)`)
       .bind(result.authenticationInfo.newCounter, key.id, challengeId, claim),
@@ -73,9 +77,10 @@ export async function authorizeAction(db, actions, { session, challengeId, kind,
   ];
   let res;
   try { res = await db.batch(batch); } catch {
-    // Unknown outcome (lost acknowledgement, or rolled back): the guarded row says which handler won.
-    const back = await db.prepare('SELECT claim FROM action_challenges WHERE id = ?1').bind(challengeId).first();
-    return back?.claim === claim ? { ok: true } : { ok: false, why: 'not_confirmed' };
+    // Unknown outcome (lost acknowledgement, or rolled back): success only if the completion effect stamped with
+    // this batch's claim is durable (the claim alone could have committed with a zero-row effect).
+    const back = await done.confirm.first();
+    return back ? { ok: true } : { ok: false, why: 'not_confirmed' };
   }
   const ok = res[0].meta.changes === 1 && res[2 + done.effect].meta.changes === 1;
   return ok ? { ok: true } : { ok: false, why: 'refused' };
