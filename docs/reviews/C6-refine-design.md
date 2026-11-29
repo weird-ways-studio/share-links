@@ -1,4 +1,4 @@
-# C6 refinement -- the release publisher (v2, after Codex r1; not built)
+# C6 refinement -- the release publisher (v3, after Codex r2; not built)
 
 Card C6, Brain task 6753bda2 (kind: build), epic ac2d3da0 (studio share links). Launched by Ben's plan approvals (L2
 for plan v5, then the C3b split ef7136fb); plan order C3b-1, C3b-2, C4, C5, **C6**, C7, C8. Refined early, on
@@ -12,6 +12,16 @@ Refined against: share-links `main` @06afbd9; studio-os `main` @7bb5402; plan
 
 Fact labels as in the plan: **DOCS** (provider documentation; live behaviour still proven by the named card),
 **VERIFIED** (checked this session on the c-box, read only), **FROM MEMORY** (not checked).
+
+**v3 changes (Codex r2: 4 fix-now, 4 gaps, 1 drift; answers in "r2 answers"):** `pending` holds the full intended
+committed state; exact-bytes reconcile with one named retryable value; a never-pruned version identity ledger and an
+honest "never write different bytes" rule (KV PUT replaces); the pushed tag as the durable recovery reference; recovery
+states what it cannot establish and reports itself urgent; a locked, reserve-before-send shared write ledger with
+per-key spacing; the lock taken inside the publisher; the checker compares the whole pointer and a trusted snapshot in
+three named states (S1 steady, S2 publishing, S3 propagating, each bounded) and fails at once otherwise; named terminal
+results; and a **three-way split** so every card meets the 200-line stop: **C6a** (freeze and eligibility, no key),
+**C6** (the writer: everything that writes with the release key in an ordinary publish), **C6b** (recovery modes, the
+manifest route, hello). The split needs Ben (new card launches).
 
 **v2 changes (Codex r1, 6 fix-now, 4 gaps, 1 drift; answers in section "r1 answers"):** a pointer transaction that
 survives a lost response or a crash; a bounded `pending` that never suppresses detection; blobs never overwritten;
@@ -38,19 +48,22 @@ Cloudflare API. **No live call and no live publish in C6 or C6b**; the first liv
 under K2 (7f6cab59). Code goes in share-links: `scripts/publish.mjs` (command line), `scripts/publish/` (modules),
 `test/publish*.test.mjs`; for C6b also `src/serve.mjs` (one route) and `apps/hello/`.
 
-Items 1-8 are **C6 (publisher core)**; items 9-11 are **C6b** if Ben approves the split (otherwise all of them are C6,
-and the card stops at 200 code lines per plan 5).
+Each item is tagged with its proposed card: **[C6a]** items 1-2, **[C6]** items 3-8, **[C6b]** items 9-11 (if Ben
+approves the split; otherwise the card stops at 200 code lines per plan 5 and the split question stays open).
 
-1. **Freeze from a tag, never the working tree.** `publish <app> <version>` builds nothing; the app's own build has
-   run and its output is committed. It requires a git tag `share/<app>/<version>` in the app's configured repository,
-   resolves it to a commit, requires that commit to be contained in a branch of the repository's `origin` (after a
-   fetch; so a lost local tag is recreatable from the commit id), and copies exactly the files of the configured output
-   directory in that commit's tree (read with `git ls-tree -r` and `git cat-file`, never the checkout) into the frozen
-   store `<state>/frozen/<app>/<version>/`, with `source.json` = `{commit, tag, tree}`. Nothing is transformed: an app
-   that shows its version carries it in a committed file. Refused: a frozen copy that exists with different bytes or a
-   different commit (a moved tag is caught even when the bytes match). Evidence: tests -- a dirty working tree changes
-   nothing; a moved tag, a reused version, a commit not on origin are refused.
-2. **Eligibility check (plan 2.10), on the frozen files before any write.** Refuses unless: `index.html` exists; every
+1. **Freeze from a pushed tag, never the working tree. [C6a]** `publish <app> <version>` builds nothing; the app's own
+   build has run and its output is committed. It requires a git tag `share/<app>/<version>` that exists **on the app
+   repository's `origin`** (`git ls-remote`) and locally at the same commit -- the pushed tag is the durable recovery
+   reference, since the c-box state is not backed up -- and copies exactly the files of the configured output
+   directory in that commit's tree (`git ls-tree -r`, `git cat-file`; never the checkout) into the frozen store
+   `<state>/frozen/<app>/<version>/`. Nothing is transformed: an app that shows its version carries it in a committed
+   file. **Version identity ledger:** `<state>/versions/<app>.jsonl`, append-only and never pruned, one line per version
+   ever published: `{version, commit, tree, manifest_sha256}`; a version already in the ledger with any different field
+   is refused (a moved tag is caught even after its frozen copy is pruned). Whether agents may push `share/*` tags to the
+   share-links origin under its tag ruleset is **pending on C7** (hello is the first app; a dated note goes to C7).
+   Evidence: tests -- a dirty working tree changes nothing; a tag missing on origin, a moved tag (including after the
+   frozen copy is pruned), and a reused version are refused.
+2. **Eligibility check (plan 2.10), on the frozen files before any write. [C6a]** Refuses unless: `index.html` exists; every
    path is a valid manifest path (no empty, `.` or `..` segment, no leading `/`, no backslash, no control, `%`, `?` or
    `#` character, at most 200 bytes), no symlink or special file; at most 500 files; each file at most the **size cap**;
    extensions only from the gate's content-type table (`src/serve.mjs TYPES`). Text files (`.html .js .mjs .css .json
@@ -79,102 +92,131 @@ and the card stops at 200 code lines per plan 5).
    pricing pages, cited in REVIEW-codex-C6-refine-r1.md; C6 Start re-reads them); the CPU fit is not. Until C3b-2
    reports, the constant refuses anything over 1 MiB (tested); C6 Start sets the measured value. If C3b-2 finds that
    even beat-em's largest file does not fit, C6 still builds (fixture-only) and C7/C8 stay blocked by plan 7.
-3. **Deterministic, immutable objects.** The manifest is `{"version","created","files":{path:{"sha256","size"}}}`
-   exactly as `REFINE-C1b.md` defines and `src/serve.mjs validManifest` accepts, serialized canonically (keys sorted,
-   no whitespace), with `created` = the source commit's committer time in ms -- so a rerun produces the same bytes. A
-   blob key is the SHA-256 of its bytes. **Nothing is ever overwritten:** an existing blob or manifest whose bytes
-   differ from what this release would write is refused and reported as a possible tamper (urgent, for the
-   coordinator), with no repair path in C6; the gate meanwhile serves the incomplete page or `previous` for that app,
-   never the wrong bytes.
-4. **Write order, read-back and the pointer transaction (plan 2.3.1).** Under the lock (item 6):
-   1. Upload each distinct blob that is absent (read first; equal bytes are skipped), then the manifest if absent; read
-      each back and check bytes. **Read-back tolerates stale reads:** KV is eventually consistent and a REST read is
-      not documented to be immediately authoritative (DOCS, KV "how it works"), so a missing or old value is retried
-      with backoff for up to 60 s; a value that is *different* from the expected bytes is a refusal at once; still
-      missing after 60 s ends the run "uncertain", before any pointer write.
-   2. **Prepare:** compute the next pointer `{"current":<version>,"previous":<the committed current or null>,"seq":<committed
-      seq + 1>}` (canonical bytes) and write it into the record as `pending` = `{pointer, started}` (atomic write then
-      rename) **before** the PUT.
-   3. **Commit:** PUT the pointer; read it back (same 60 s tolerance); when it reads back equal, move `pending` into
-      `committed` and set `completed`. A failure *before* the PUT leaves no pointer write. A failure *during or after*
-      the PUT (a lost response, a failed read-back, the process dying) leaves the outcome uncertain and `pending` set.
-   4. **Reconcile, on every start under the lock:** read the stored pointer. Equal to `pending.pointer` -> finish step 3.
-      Equal to the committed pointer (or a stale read of it) -> re-PUT the same `pending` bytes (idempotent), then step 3.
-      Absent while a committed pointer exists -> refuse ("store reset: use the republish path"). Anything else -- a
-      different version, a lower or higher `seq`, different `previous` -- -> refuse, "another writer", urgent for the
-      coordinator; the record is never rewritten from what KV holds.
-   Pointer writes keep at least 1 s between writes to the same key (DOCS: one write per second per key). Evidence:
-   fake-KV tests with a failure injected at every step and stale reads: no pointer is written after a pre-commit failure;
-   a successful PUT with a lost response, a failed read-back and a death before the record update each reconcile to the
-   same final state on rerun; a planted foreign pointer (including the same version with a lower `seq`) is refused; the
-   published state is served by the real `createServe` over the eventually-consistent fake with no mixed release (C1b's
-   randomized M3 test, now driven by the publisher).
-5. **Rollback** `publish --rollback <app>`: a pointer transaction (item 4) to `{"current":<committed previous>,
-   "previous":null,"seq":+1}` -- the bad version is never `previous` (C1b r1 finding 2) -- after reading back the previous
-   version's manifest and every blob. Refused when there is no previous. Evidence: test that rollback never names the
-   bad version and goes through prepare/commit/reconcile.
-6. **One publisher per app.** An exclusive, non-blocking advisory lock on `<state>/locks/<app>.lock` for the whole run,
-   released by the OS when the process dies (`flock(1)` wrapping the process, native-first; the build may use an
-   equivalent). A second run for the same app refuses at once and writes nothing (test).
-7. **The trusted record, its starting states, retention.** `<state>/record/<app>.json` =
-   `{"app","committed":{pointer,current:{version,files,commit},previous:{...}|null},"pending":{pointer,started}|null,"completed":<ms>}`,
+3. **Deterministic objects; the publisher never writes different bytes to a key. [C6]** The manifest is
+   `{"version","created","files":{path:{"sha256","size"}}}` exactly as `REFINE-C1b.md` defines and
+   `src/serve.mjs validManifest` accepts, serialized canonically (keys sorted, no whitespace), with `created` = the
+   source commit's committer time in ms, so a rerun produces the same bytes. A blob key is the SHA-256 of its bytes, so
+   it has exactly one correct value; a manifest key's one correct value is the one the version ledger fixes. **What
+   "never overwritten" means here, honestly:** KV PUT creates **or replaces** (DOCS) and a GET miss can be stale, so
+   the publisher cannot atomically exclude another writer; it guarantees only that it never writes bytes to a key other
+   than that key's single trusted value. A read that returns *different* bytes is refused and reported as a possible
+   tamper (urgent, for the coordinator), with no repair path in C6; a conflicting value hidden by a stale miss may be
+   replaced by the trusted value (the only write the publisher can make), and whatever is actually served is caught by
+   the daily comparison (item 10). Evidence: canonical-bytes and rerun tests; a conflicting manifest visible to a read
+   is refused; a conflicting manifest hidden by a stale miss ends with the trusted bytes stored and no other write.
+4. **Write order, read-back and the pointer transaction (plan 2.3.1). [C6]** Under the app lock (item 6):
+   1. **Upload:** each distinct blob that is not already known-good (read first), then the manifest; read each back.
+      **The read-back wait is a refusal deadline, not a propagation guarantee** (DOCS: visibility can take longer than
+      60 s): a missing or old value is retried with backoff for up to 60 s; a *different* value is refused at once;
+      still missing at the deadline ends the run **`upload-uncertain`** -- no pointer was written, `pending` is not set,
+      and a rerun repeats the uploads (same bytes).
+   2. **Prepare:** compute the full intended committed state `{pointer, current:{version,files,commit},
+      previous:{version,files,commit}|null}` from the local frozen files, the version ledger and the committed record
+      only (never from KV) and write it into the record as `pending` = `{state, started}` (atomic write then rename)
+      **before** the PUT. Reconcile needs nothing from the original invocation.
+   3. **Commit:** PUT the pointer bytes; read back (same deadline). Equal -> the record's `prior` := the old committed
+      pointer, `committed` := `pending.state`, `pending` := null, `completed` := now. A failure during or after the PUT
+      (a lost response, a failed read-back, the process dying) ends **`pointer-uncertain`** with `pending` set.
+   4. **Reconcile, on every start under the lock, before anything else:** with `pending` set, read the stored pointer.
+      Exactly the pending pointer bytes -> finish step 3. Exactly the committed pointer bytes (the old value; legitimate,
+      possibly stale) -> one re-PUT of the pending bytes in this run, then step 3. Absent while a committed pointer exists
+      -> refuse ("store reset: use the republish path"). Anything else -> refuse, "another writer", urgent for the
+      coordinator; the record is never rewritten from what KV holds. Without `pending`, the stored pointer must equal the
+      committed bytes exactly (or be absent only in starting state (a)), else the same refusal.
+   **Terminal results** of every run: `completed`; `refused <reason>`; `upload-uncertain` (no pointer write);
+   `pointer-uncertain` (`pending` set). Evidence: fake-KV tests with a failure injected at every step and stale reads:
+   no pointer write after any upload failure; a successful PUT with a lost response, a failed read-back and a death
+   before the record update each reconcile, on rerun with no arguments beyond the app, to the same complete record, a
+   passing item-10 comparison over the fake, and a usable rollback; a planted foreign pointer (including the same
+   version with a lower `seq`, or a different `previous`) is refused; the published state is served by the real
+   `createServe` over the eventually-consistent fake with no mixed release (C1b's randomized M3 test, now driven by the
+   publisher).
+5. **Rollback** `publish --rollback <app>`. [C6] A pointer transaction (item 4) to `{"current":<committed previous>,
+   "previous":null,"seq":+1}` -- the bad version is never `previous` (C1b r1 finding 2) -- after reading back the
+   previous version's manifest and every blob. Refused when there is no previous. Evidence: rollback never names the bad
+   version and goes through prepare/commit/reconcile.
+6. **One publisher per app. [C6]** An exclusive, non-blocking advisory lock on `<state>/locks/<app>.lock`, taken
+   **inside** the publisher after it has removed the key from its environment (a `flock` child spawned through the
+   allowlist-environment helper holding the lock's file descriptor, or an equivalent the build chooses; never an outer
+   `flock ... node` wrapper that would see the key first), released by the OS when the process dies. A second run for
+   the same app refuses at once and writes nothing (test; the child-environment test covers this lock path).
+7. **The trusted record, its starting states, retention. [C6]** `<state>/record/<app>.json` =
+   `{"app","committed":{pointer,current,previous}|null,"prior":<pointer bytes>|null,"pending":{state,started}|null,"completed":<ms>}`,
    atomic writes. Its `{app, version, files}` for current is the `record` shape `compareDigests` and `probe` take.
-   **Starting states:** (a) `publish --init <app>`: no record and no stored pointer -> an empty record (committed
-   pointer null); the first publish writes `seq` 1 with `previous` null. (b) A record and a matching stored pointer ->
-   ordinary publish. (c) No record but a stored pointer, or a damaged record -> refused; the record is never
-   reconstructed from KV (an attacker with the key could have written it). Recovery from (c) and from a deleted
-   namespace are C6b (item 9). `<state>` defaults to `~/.local/state/share-links/` (0700); the record and frozen store
-   are **not** in the nightly backup; what survives the c-box is each release's source commit on its origin (item 1
-   checks that), not the record. Retention: the frozen store keeps current, previous and the last three releases per app,
-   pruned only after a completed publish; **nothing is ever deleted from KV** (blobs may be shared by versions and apps;
-   a later prune card would delete only blobs no retained manifest of any app references); a test asserts the KV wrapper
-   has no DELETE. Evidence: record shape, atomic write, the three starting states, pruning.
-8. **Credential handling, quotas and identifiers.** The release key comes from the caller's environment (the checker's
-   `CF_DISCOVERY_TOKEN` pattern; the public code never names where it is stored); at start the publisher copies it into
-   a constant and deletes it from `process.env`; every child process (`git`, the lock) is spawned with an explicit
-   allowlist environment (`PATH`, `HOME`, `LANG`, `GIT_*` only). It is sent only as an `Authorization` header, never in
-   argv, a file, a log line or an error; every message passes a redactor (key, account id, namespace id, 32-hex shapes)
-   tested on the returned text, and a test spawns a child through the same helper and asserts its environment has no key.
-   **Writes:** a per-run cap (refuse to start a release needing more than 200 writes) and a cumulative daily ledger in
-   `<state>/writes/<UTC day>` across every app and mode (publish, rollback, republish), refusing a run that would take the
-   day past 800 of the Free 1,000 writes (DOCS). A failed write is never retried in a loop. Account id and namespace id
-   come from a c-box config file outside the repository (0600); C6 commits no identifier. Before C7 first uses a live
-   namespace id, it goes on studio-os `hooks/public-repo-deny/share-links.txt` (a go-live merge, Ben's yes, C7's).
-   Evidence: redaction and child-environment tests; ledger tests; `history-scan` and `public_repo_guard --all` PASS.
+   **Starting states:** (a) `publish --init <app>`: no record and no stored pointer -> an empty record; the first
+   publish writes `seq` 1 with `previous` null. (b) A record and an exactly matching stored pointer -> ordinary
+   publish. (c) No record but a stored pointer, or a damaged record -> refused; the record is never reconstructed
+   from KV. Recovery from (c) and from a deleted namespace is C6b (item 9). `<state>` defaults to
+   `~/.local/state/share-links/` (0700); the record, ledgers and frozen store are **not** in the nightly backup; the
+   durable reference is each release's pushed tag (item 1). Retention: the frozen store keeps current, previous and the
+   last three releases per app, pruned only after `completed`; the version ledger is never pruned; **nothing is ever
+   deleted from KV** (a test asserts the KV wrapper has no DELETE). Evidence: record shape, atomic write, the three
+   starting states, pruning.
+8. **Credential handling, quotas and identifiers. [C6]** The release key comes from the caller's environment (the
+   checker's `CF_DISCOVERY_TOKEN` pattern; the public code never names where it is stored); the first thing the
+   publisher does is copy it into a constant and delete it from `process.env`; every child process (`git`, the lock) is
+   spawned through one helper with an allowlist environment (`PATH`, `HOME`, `LANG`, `GIT_*`). The key goes only into
+   an `Authorization` header, never argv, a file, a log line or an error; every message passes a redactor (key, account
+   id, namespace id, 32-hex shapes) tested on the returned text; a test spawns children through the helper, including
+   the lock, and asserts no key in their environment.
+   **This publisher's write budget** (not a claim about the account's remaining capacity -- other clients count too):
+   a per-run cap (a release needing more than 200 writes is refused before any write) and a shared daily ledger
+   `<state>/writes.json` for every app and mode (publish, rollback, republish, recover, reconcile re-PUTs), updated
+   under its own lock `<state>/locks/ledger.lock` so concurrent publishers of different apps cannot over-reserve or lose
+   an update; each write is **reserved before the request is sent** (a crash or lost response still counts it), by
+   the UTC day of the reservation, refusing at 800 of the Free plan's 1,000 a day (DOCS). The same ledger keeps each
+   key's last write time and spaces writes to the same key at least 1 s apart across runs and apps (DOCS: one write per
+   second per key; blobs can be shared by apps). "Never retried in a loop" means: a failed write ends the run; the only
+   repeat is reconcile's single re-PUT of identical pending bytes, once per run. Account and namespace ids come from a
+   c-box config file outside the repository (0600); C6 commits no identifier; before C7 first uses a live namespace id it
+   goes on studio-os `hooks/public-repo-deny/share-links.txt` (a go-live merge, Ben's yes, C7's). Evidence: redaction,
+   child-environment, concurrent-ledger (two apps racing at the limit), reserve-before-send, UTC rollover and same-key
+   spacing tests; `history-scan` and `public_repo_guard --all` PASS.
 
-**C6b (proposed new card; items 9-11):**
-
-9. **Recovery modes.** `publish --republish <app>` (after a namespace deletion, pointer absent, record present):
+9. **Recovery modes. [C6b]** `publish --republish <app>` (after a namespace deletion: pointer absent, record present):
    re-uploads committed current and previous from the frozen store, each re-checked against the record's digests, then a
    pointer transaction with `seq` = committed seq + 1. `publish --recover <app> <version>` (record lost or damaged):
-   freezes the version from its tag/commit (item 1), reads the stored pointer **only** to choose a `seq` above it
-   (contents and selection are never taken from KV), writes the release with `previous` null and starts a fresh record;
-   the run is reported to the coordinator as a recovery. The drill steps and timing are **pending on C3b-2** (namespace
-   deletion and redeploy). Evidence: fixtures for both modes, including a hostile stored pointer that recovery ignores
-   for content.
-10. **Served-manifest live source, decided here: a gate route, no new credential.** In `src/serve.mjs`, the entry's
-    selection is factored into one function `select(app)` (one pointer read; current if its manifest is readable and
-    valid, else previous, else none) used by both the entry and a new `GET /a/<app>/manifest`, authorized exactly like
+   freezes the version from its pushed tag (item 1), writes the release with `previous` null and starts a fresh record
+   and ledger entry; contents and selection never come from KV. **What recovery cannot establish, stated:** the
+   `seq` it writes is one above the highest well-formed `seq` it observes (a malformed or absent pointer counts as 0,
+   and is reported); KV reads are eventually consistent, so this cannot prove the new `seq` exceeds every stored value,
+   and the pointer history before the recovery is untrusted. The safe response: a recovery is always reported to the
+   coordinator as an urgent item ("publisher record rebuilt; history before <time> unverified"), and the item-10
+   comparison afterwards judges only against the new record. A `seq` at `Number.MAX_SAFE_INTEGER` is refused. The drill
+   steps and timing are **pending on C3b-2** (namespace deletion and redeploy). Evidence: fixtures for both modes,
+   including a hostile stored pointer whose content recovery ignores, a malformed pointer, and the exhaustion refusal.
+10. **Served-manifest live source, decided here: a gate route, no new credential. [C6b]** In `src/serve.mjs` the
+    entry's selection becomes one function `select(app)` (one pointer read; current if its manifest is readable and
+    valid, else previous, else none), used by the entry and by a new `GET /a/<app>/manifest`, authorized exactly like
     `/a/<app>/version` (C1a cookie or link; never an open; full header set), answering
-    `{"version","seq","current","files"}` (the selected version, the pointer's `seq` and `current`, the selected
-    manifest's files) or the incomplete page. The checker (wired in C7, with the canary links the owner approved for it,
-    K3 1b97cd85) compares against the record: selected version and files equal to `committed.current` and `seq` equal to
-    the committed `seq` = pass; while `pending` is set and younger than 30 minutes, equal to the pending pointer also
-    passes; **anything else fails at once** -- a version that is neither, a `seq` lower than committed (regression) or
-    higher with no pending (foreign writer), an extra or changed file; `pending` older than 30 minutes = fail, "stale
-    publish transaction"; selected = `previous` while `current` = committed (the current manifest unreadable at this
-    location) is `unreadable (serving previous)`, which the C3b-1 timer reports routine on its second consecutive day.
-    The comparison never skips: the 30-minute pending window only widens what passes, and M3's own two-minute
-    measurement (C7) is separate. Asset reads go through `/a/<app>/v/<version>/<path>`; a non-200 answer is
-    `unreadable`, never hashed as release bytes. Rejected alternatives: (b) a narrower read-only KV key -- a new
-    credential, Ben's call (instruction.credential-vault-tier), and it reads the central store, not what is served; (c)
-    the checker using the release key -- a new, unattended reader of a key that can write releases ("when in doubt, it
-    does not qualify", instruction.compliant-different-path); (d) the record alone -- cannot see what is served. The route
-    shows a link holder only digests of files that link holder can already fetch. Evidence (fixtures): route tests
-    (authorized, refused, incomplete, one pointer read, the same selection as the entry when current's manifest is
-    missing and previous is valid, the header set); `compareDigests`-style tests fed from the route over the KV fake for
-    every case above. C7 wires it (dated note added to C7 f4671293 at this card's close).
-11. **The "hello" app.** `apps/hello/`: `index.html`, `app.js`, `style.css`, `version.txt`, a small PNG -- shows its
+    `{"pointer":{current,previous,seq},"selected":<version>,"files":{...}}` or the incomplete page. The checker (wired
+    in C7, with the canary links the owner approved for it, K3 1b97cd85) compares the **whole pointer exactly** and the
+    selected release's files and served bytes against a **trusted snapshot from the record**, in exactly one of these
+    accepted states:
+    - **S1 steady:** pointer = committed pointer; selected = committed current; files and bytes = committed current's
+      trusted snapshot -> pass.
+    - **S2 publishing:** `pending` set and younger than 30 minutes; pointer = pending pointer; selected = pending
+      current; files and bytes = pending current's trusted snapshot (from `pending.state`, built locally) -> pass.
+      Equal to the committed pointer while pending -> S1 rules.
+    - **S3 propagating:** within 10 minutes after `completed`: pointer = `prior` exactly with the prior current's
+      trusted snapshot (old pointer still visible at this location), or pointer = committed with selected = committed
+      previous and its trusted snapshot (new current's manifest not yet visible) -> pass, labelled `propagating`.
+    - **Everything else fails at once, urgent (pause the app):** any other pointer (another version, a lower or higher
+      `seq`, a different `previous` or `current` even when the selected release still matches), any file or byte not
+      equal to the trusted snapshot of the state claimed, `pending` older than 30 minutes ("stale publish transaction"),
+      and S3's conditions persisting past 10 minutes ("committed release not served"). A non-200 asset answer is
+      `unreadable`, never hashed as release bytes; `unreadable` is non-clean and follows the C3b-1 timer's routine rule.
+    The comparison never skips; M3's own two-minute measurement (C7) is separate and starts at `completed`. Rejected
+    alternatives: (b) a narrower read-only KV key -- a new credential, Ben's call (instruction.credential-vault-tier),
+    and it reads the central store, not what is served; (c) the checker using the release key -- a new, unattended
+    reader of a key that can write releases ("when in doubt, it does not qualify", instruction.compliant-different-path);
+    (d) the record alone -- cannot see what is served. The route shows a link holder only the pointer and digests of
+    files that link holder can already fetch. Evidence (fixtures): route tests (authorized, refused, incomplete, one
+    pointer read, the entry's selection when current's manifest is missing and previous is valid, the header set);
+    comparison tests over the KV fake for S1-S3 and every failure, including r2's two examples (an untrusted pending
+    file set; a foreign `{current:X, previous:A, seq:10}` that still selects A) and a checker run immediately after
+    `completed`. C7 wires it into the checker (dated note added to C7 f4671293 at this card's close).
+11. **The "hello" app. [C6b]** `apps/hello/`: `index.html`, `app.js`, `style.css`, `version.txt`, a small PNG -- shows its
     committed version and a tap counter in `localStorage`; relative paths only; passes item 2; served by `createServe`
     over the fake after a fixture publish, it makes no request outside `/a/hello/v/<version>/` (Playwright, one engine,
     C1b's harness).
@@ -225,46 +267,48 @@ plan-level and unchanged).
 - **P5 an object overwritten or deleted** -> past "never overwrite", "no KV delete" -> harm: served bytes changed.
 - **P6 an ineligible app published** -> past the eligibility tripwire -> harm: a broken app; outside requests still
   blocked by CSP; the residual is N1's (accepted).
-- **P7 tampered source** -> past tag-to-commit freezing, origin containment, `source.json` -> harm: unreviewed bytes.
+- **P7 tampered source** -> past pushed-tag freezing and the never-pruned version ledger -> harm: unreviewed bytes.
 - **P8 the manifest route leaks** -> past `/version`-equal authorization and a fixed answer shape -> harm: none beyond
   digests a link holder can compute.
-- **P9 false green or false alarm** -> past the never-skipping comparison, the 30-minute pending bound, the
-  `serving previous` state -> harm: bounded.
+- **P9 false green or false alarm** -> past the never-skipping comparison against trusted snapshots, the bounded S2
+  and S3 states -> harm: a needless pause within 10 minutes of a publish at worst; an unknown pointer is never accepted.
 - **P10 quota exhausted mid-publish** -> past the per-run cap, the daily ledger, stop-before-pointer.
 - **P11 lost record** -> past refusal of state (c) and C6b's `--recover` that never trusts KV content.
 - Not reachable here: spending (Workers Free has no billing), minting, reading any studio service. "Cannot deploy" with
   the release key is **pending on C3b-1 item 5**.
 
-### Expected size (re-estimated after r1, every delivered line except tests and docs)
+### Expected size (every delivered line except tests and docs; re-estimated after r2)
 
-| Part | Code lines |
-|---|---|
-| CLI, config, key handling, child env, redactor | 40 |
-| KV REST wrapper with stale-read retry and the write ledger | 40 |
-| Freeze from tag/commit | 25 |
-| Eligibility | 55 |
-| Manifest, prepare/commit/reconcile, rollback, lock, record, retention | 85 |
-| **C6 (publisher core)** | **about 245** |
-| `--republish`, `--recover` | 35 |
-| Gate `select()` refactor and the manifest route | 15 |
-| hello app (JS, HTML, CSS) | 40 |
-| **C6b** | **about 90** |
+| Card | Part | Code lines |
+|---|---|---|
+| C6a | freeze from a pushed tag, version identity ledger | 35 |
+| C6a | eligibility | 55 |
+| | **C6a total (no release key)** | **about 90** |
+| C6 | CLI, config, key handling, child-env helper, redactor | 40 |
+| C6 | KV REST wrapper, stale-read deadline, shared write ledger with its lock and per-key spacing | 55 |
+| C6 | canonical manifest, prepare/commit/reconcile, terminal results, rollback, app lock, record, retention | 100 |
+| | **C6 total** | **about 195** |
+| C6b | `--republish`, `--recover` | 40 |
+| C6b | gate `select()` refactor and the manifest route | 15 |
+| C6b | hello app (JS, HTML, CSS) | 40 |
+| | **C6b total** | **about 95** |
 
-Tests about 450. The whole card is about 335 code lines, past the 200-line stop of plan 5 (instruction.size-gates). Even
-C6 core alone is about 245: it is one trust boundary (everything that writes with the release key) and splitting the
-transaction from the writer would leave neither reviewable on its own; instruction.size-gates allows a stated
-justification, but plan 5 says a card past 200 code lines stops and is re-split. **Proposal (Ben's, below):** split
-into C6 (core, about 245, justified as one trust boundary) and C6b (about 90), C6b launched after C6 and before C7.
+Tests about 500 (C6a 120, C6 260, C6b 120). Every card sits at or under plan 5's 200-line stop; C6 is closest, and if
+it passes 200 during the build it stops and is re-split (plan 5), first candidate rollback to C6b. Order: C6a, then C6
+(it reads C6a's frozen store and ledger), then C6b, all before C7. C6a holds no key and needs no C3b result except the
+size cap. The recovery modes in C6b also write with the release key; C6b's review covers the writer's contract again
+for them (Codex r2 noted that the split divides that boundary).
 
 ## Measures (instruction.major-feature-refinement-measures)
 
 Plan measures this card feeds, read after C7 ships: **M1** (catalog version equals the publisher's last completed
 release: the record's `committed.current.version`; each release); **M3** (after `completed`, a canary page load serves
 only the new version within 2 minutes, never mixed; each release); **T6 detection** (plan 2.3.5: the daily
-comparison through C6b's route against the record; any failure state of item 10 is an urgent pause item; daily);
+comparison through C6b's route against the record's trusted snapshots; every state outside S1-S3, and S2 or S3 past
+its bound, is an urgent pause item; daily);
 **M9** (the agent's part of adding an app is the eligibility check and publisher config; each new app). The card's own
-observable: every publish run ends `completed`, a named refusal, or `uncertain` with `pending` set -- never a pointer
-written after a pre-commit failure (fixtures, every test run).
+observable: every run ends in one of the four terminal results of item 4 -- never a pointer written after an upload
+failure (fixtures, every test run).
 
 Fit by the how blocks (SESSION-1-MODEL.md v4): **role** release publisher (bias: ship), checked by the gate (keep out);
 **performer** a c-box agent as `weird-ways`; **tool** `scripts/publish.mjs`, `git`, `flock`; **resource** the release
@@ -279,18 +323,21 @@ publisher; a release needs no merge or deploy (plan 6.2 "Afterwards: releases ne
 
 ## Ben moments
 
-One planned Ben moment per card: the existing owner merge approval (authority, R1 0684baff: only `benculbert` merges
-share-links `main`), after the build's Codex review aligns and an independent /verify; the merge ask carries the PR
-link, Safari as `benculbert`, and the standard merge (and reject-the-run) step of `docs/GITHUB-SETTINGS.md` until
-b19a0ce0 changes it. No live publish in C6 or C6b; the route goes live in C7's real deploy, which C7's sitting 3
+Per card, one planned Ben moment: the existing owner merge approval (authority, R1 0684baff: only `benculbert` merges
+share-links `main`), after that card's build Codex review aligns and an independent /verify; the merge ask carries the
+PR link, Safari as `benculbert`, and the standard merge (and reject-the-run) step of `docs/GITHUB-SETTINGS.md` until
+b19a0ce0 changes it. No live publish in C6a, C6 or C6b; C6b's route goes live in C7's real deploy, which C7's sitting 3
 already holds.
 
-**The split call (new, routine, not blocking any running work):** whether to split C6 into C6 (core) and C6b and
-launch C6b after C6, before C7 (plan-approval-launches: a card the plan does not list needs Ben's go). Draft item text
-is in the refining agent's report; the coordinator files it.
+**The split call (new, routine, blocks only the start of this card's build, not any running work):** split C6 into
+C6a, C6 and C6b as tabled above and launch C6a and C6b in the order C6a, C6, C6b, before C7 (instruction.plan-approval-launches:
+a card the plan does not list needs Ben's go; plan 5's re-split). Named alternative: keep one card and give a bounded
+one-action exception to plan 5's 200-line stop for about 380 code lines reviewed whole. Draft item text is in the
+refining agent's report; the coordinator files it.
 
-Not C6's moments: a wider release-key reach (C3b-1's item) and digest CPU not fitting (plan 7's owner decision via
-C3b-2). The served-manifest source needs no owner decision (item 10).
+Not this card's moments: a wider release-key reach (C3b-1's item) and digest CPU not fitting (plan 7's owner decision
+via C3b-2). The served-manifest source needs no owner decision (item 10). Whether agents may push `share/*` tags to
+share-links under its tag ruleset is C7's question (item 1).
 
 ## Pending on C3b (C6 Start re-checks each)
 
@@ -313,10 +360,27 @@ the origin-containment check. 8 gap provider -> item 4 (stale-tolerant read-back
 ledger), Fit (1 write/s per key; DOCS). 9 gap child env -> item 8. 10 drift size -> the table and the split proposal
 (Ben's). 11 gap card wording -> Ben moments line; the card is updated to plan v5 and links this file.
 
+## r2 answers (REVIEW-codex-C6-refine-r2.md)
+
+R1-1 (fix-now, open) -> item 4 step 2 (`pending` = full intended committed state built locally), step 4 (the one
+retryable value is the exact committed pointer bytes; anything else is another writer), evidence (complete record,
+comparison and rollback after each crash). R1-3 (fix-now, open) -> item 1 (never-pruned version identity ledger) and
+item 3 (PUT replaces: the publisher writes only a key's single trusted value; a visible conflict refuses; the stale-miss
+case and its fixture). R1-7 (gap) -> item 1 (pushed tag on origin as the durable reference, `ls-remote` evidence) and
+item 9 (what recovery cannot establish; malformed pointers; exhaustion; urgent report). R1-8 (gap) -> item 4 step 1
+(deadline, not guarantee) and item 8 (this publisher's budget; locked shared ledger; reserve before send; UTC day;
+reconcile re-PUTs charged; per-key spacing across apps; the one permitted repeat). R1-9 -> item 6 (lock inside the
+publisher, never an outer wrapper). R1-10 (drift) -> three-way split, every card at or under 200, or the named
+exception, both Ben's. R1-11 (gap) -> the card is updated to v5 with this file linked before the round-3 recheck
+(evidence: its Brain version in the round-3 bundle). New 1 (fix-now) -> item 10 (whole pointer compared exactly;
+trusted snapshot per state; both examples as fixtures). New 2 (fix-now) -> item 10 S3 (bounded propagation for the
+exact prior pointer and for the committed pointer selecting previous; urgent after 10 minutes; M3 separate). New 3
+(gap) -> item 4 terminal results (`upload-uncertain` distinct from `pointer-uncertain`).
+
 ## Builder deviations from the card
 
 The card (v2) lists the publisher and the hello app. This refinement adds a gate route (item 10) because the card's
 dated note asked this refinement to decide the served-manifest source; it adds no credential, hostname or binding. It
 narrows retention to the c-box frozen store and never deletes from KV (plan 2.3.3 forbids deleting current and
-previous; deleting nothing satisfies it). It proposes splitting the card (Ben's call). Everything else matches plan
+previous; deleting nothing satisfies it). It proposes splitting the card three ways (Ben's call). Everything else matches plan
 2.3, 2.10 and 5.
