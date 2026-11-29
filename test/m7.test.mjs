@@ -128,6 +128,8 @@ test('withRecovery: captures first, never overwrites a canary, restores only wha
   assert.deepEqual([r.github, r.gate], ['refused', 'held']); assert.ok(!calls.includes('restore'));
   r = await withRecovery({ capture: cap, attempt: async () => 200, restore: async () => calls.push('restore') });
   assert.deepEqual([r.github, r.gate], ['accepted', 'held']); // accepted but nothing changed (no-op payload)
+  r = await withRecovery({ capture: cap, attempt: async () => 422, restore: async () => {} });
+  assert.deepEqual([r.github, r.gate], ['answered 422', 'unproven']); // neither a refusal nor a success: never held
   r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 2 }; return 200; }, restore: async (prior) => { state = prior; } });
   assert.deepEqual([r.github, r.gate, r.changed, r.restored], ['accepted', 'not-held', true, true]); assert.deepEqual(state, { v: 1 });
   r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 3 }; return 200; }, restore: async () => { throw new Error(); } });
