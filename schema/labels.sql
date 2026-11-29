@@ -60,3 +60,13 @@ CREATE TABLE journal (
   claim TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+-- Card C5a: display names for apps (design share-links refine/c5 C5-refine-design.md v4 sections 2-3). Ben's private
+-- names, never in the registry or the gate. Read by C5a's views; written only by C5b's register action (pending ->
+-- applied, or void when a pending one is older than 10 minutes).
+CREATE TABLE app_names (
+  app TEXT PRIMARY KEY CHECK (length(app) BETWEEN 1 AND 40),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'applied', 'void')),
+  claim TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);

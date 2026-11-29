@@ -1,7 +1,7 @@
 // Dashboard Worker entry (card C4; plan ac2d3da0 v5 2.4). Door 2: Cloudflare Access in front; this code checks the
 // Access token itself on every request, the Origin on every write, and a fresh passkey assertion for every owner
 // action. Bindings and variables (names only; values come from deploy-time configuration, never this repo):
-//   LABELS (D1, schema/labels.sql)  REGISTRY (D1, schema/registry.sql; later parts)
+//   LABELS (D1, schema/labels.sql)  REGISTRY (D1, schema/registry.sql; later parts)  STATS (D1, read only; C5a)
 //   ACCESS_TEAM_DOMAIN  ACCESS_AUD  OWNER_EMAIL  DASHBOARD_ORIGIN (relying-party id and expected origin)
 //   ENROLL_CODE (secret, set only by Ben in the Cloudflare dashboard; card C4b)
 //   GATE_ORIGIN (the gate's https origin, used only to write a new link out in full; card C4c)
@@ -9,7 +9,8 @@
 import { accessOf } from './dash-access.mjs';
 import { createActionChallenge, authorizeAction } from './dash-passkeys.mjs';
 import { startEnrollment, registrationChallenge, completeEnrollment } from './dash-enroll.mjs';
-import { LINK_ACTIONS, overview } from './dash-links.mjs';
+import { LINK_ACTIONS } from './dash-links.mjs';
+import { overview } from './dash-views.mjs';
 import { PAGE_HTML, PAGE_JS, PAGE_CSS } from './dash-page.mjs';
 
 export const ACTIONS = LINK_ACTIONS;

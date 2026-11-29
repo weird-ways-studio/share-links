@@ -3,15 +3,20 @@
 // as /app.js (Function.prototype.toString), so the code stays real, tested JavaScript in a flat .mjs file (the deploy
 // job checks out nothing else). Text only: every value is set as text (append of a string), never as HTML. A view
 // counter drops any reply that arrives after Ben has moved on, and leaving the page clears it, so a shown-once link
-// never comes back. The close-for-restore screen waits for card C4d; register an app is card C5's.
-export function client() {
+// never comes back. The close-for-restore screen waits for card C4d; register an app is card C5b's. Card C5a adds the
+// per-link stats, display names and the release line, and lets el() set only the attributes in ATTRS (attrOk), so no
+// database value can reach an attribute.
+export const ATTRS = { id: '^[a-z]+$', for: '^[a-z]+$', maxlength: '^[0-9]+$', autocomplete: '^off$', role: '^button$', type: '^button$', href: '^#$' };
+export function attrOk(attrs, k, v) { return Object.hasOwn(attrs, k) && typeof v === 'string' && new RegExp(attrs[k]).test(v); }
+export function client(attrs) {
   'use strict';
   const main = () => document.getElementById('main');
   let view = 0, data = { apps: [], links: [], passkeys: { count: 0 } };
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
-      if (k === 'on') e.addEventListener('click', v); else if (k === 'cls') e.className = v; else e.setAttribute(k, v);
+      if (k === 'on') e.addEventListener('click', v); else if (k === 'cls') e.className = v;
+      else if (attrOk(attrs, k, v)) e.setAttribute(k, v); else throw new Error(`attribute refused: ${k}`);
     }
     e.append(...kids.filter((k) => k !== null && k !== undefined));
     return e;
@@ -49,27 +54,48 @@ export function client() {
     if (r.ok && !r.pause_confirmed) out.push(el('div', { cls: 'banner' }, `${r.paused ? 'Pause' : 'Un-pause'} saved, not confirmed yet. It retries each time you open this page.`));
     else if (r.ok && r.paused) out.push(el('div', { cls: 'banner' }, 'Everything is paused. Friends see "not available".', btn('full quiet', 'Un-pause', pause)));
     out.push(el('p', { cls: 'sub' }, 'Tap an app to see its links.'));
-    for (const a of r.apps || []) out.push(el('div', { cls: 'app' },
-      el('div', { cls: 'nm', on: () => links(a.app) }, el('b', {}, a.app), el('small', {}, a.active ? `${a.active} active link${a.active > 1 ? 's' : ''}` : 'No links yet')),
+    for (const a of r.apps || []) out.push(a.invalid ? el('div', { cls: 'app' }, el('div', { cls: 'nm' }, el('b', {}, 'Invalid app name'))) : el('div', { cls: 'app' },
+      el('div', { cls: 'nm', on: () => links(a.app) }, el('b', {}, a.name || a.app), el('small', {}, a.active === null ? 'Link count unavailable'
+        : a.active ? `${a.active} active link${a.active > 1 ? 's' : ''}` : 'No links yet')),
       btn('pill', 'New link', () => newLink(a.app))));
     main().replaceChildren(...out);
   }
+
+  // One link's line (design outcome 1): its state, then what the gate counted. Stats that could not be read say so.
+  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  function line(l, paused) {
+    if (l.state === 'missing') return 'Link missing (restored?)';
+    const s = l.stats, end = `ends ${day(l.expires_at)}`;
+    const opened = !s ? 'stats unavailable' : s.opens ? `opened ${n(s.opens, 'time')} on ${n(s.days, 'day')}` : 'never opened';
+    const prev = s && s.previews ? ` · ${n(s.previews, 'preview')}` : '';
+    if (l.state === 'ended') return `Ended ${day(l.expires_at)} · ${opened}`;
+    if (l.state === 'cancelled') return `Cancelled${l.cancelled_at ? ` ${day(l.cancelled_at)}` : ''} · ${opened}`;
+    if (l.state === 'not_confirmed') return `Cancel not confirmed yet · ${opened}`;
+    const now = !s ? `Stats unavailable · ${end}` : s.opens ? `Opened ${n(s.opens, 'time')} on ${n(s.days, 'day')} · last ${ago(s.last_seen)}${prev}`
+      : `Not opened yet · ${end}${prev}`;
+    return paused ? `Paused · ${now}` : now;
+  }
+  const ago = (ms) => { const m = Math.max(1, Math.round((Date.now() - ms) / 6e4));
+    return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
+  const row = (l, paused, act) => el('div', { cls: 'row' }, el('div', { cls: 'tx' }, el('b', {}, l.label),
+    el('small', {}, line(l, paused), l.stats && l.stats.incomplete ? el('span', { cls: 'tag' }, 'may be incomplete') : null)), act);
 
   async function links(app) {
     const v = show(el('h1', {}, app));
     const r = await load(app);
     if (v !== view) return;
-    const out = [top(lnk('‹ Apps', home), lnk('New link', () => newLink(app))), el('h1', {}, app)];
+    const a = (r.apps || []).find((x) => x.app === app);
+    const out = [top(lnk('‹ Apps', home), lnk('New link', () => newLink(app))), el('h1', {}, (a && a.name) || app)];
     if (!r.ok) return main().replaceChildren(...out, fail(r.why));
+    out.push(el('p', { cls: 'sub' }, 'Friends always get the newest release.'));
     const live = r.links.filter((l) => l.state !== 'cancelled'), gone = r.links.filter((l) => l.state === 'cancelled');
     if (!r.links.length) out.push(el('p', { cls: 'sub' }, 'No links yet.'), btn('full', 'New link', () => newLink(app)));
+    const paused = r.paused && r.pause_confirmed;
     for (const l of live) {
-      const note = { active: `Ends ${day(l.expires_at)}`, ended: `Ended ${day(l.expires_at)}`, not_confirmed: 'Cancel not confirmed yet' }[l.state];
-      out.push(el('div', { cls: 'row' }, el('div', { cls: 'tx' }, el('b', {}, l.label), el('small', {}, r.paused && r.pause_confirmed && l.state === 'active' ? `Paused · ${note}` : note)),
-        l.state === 'active' ? el('button', { cls: 'x', type: 'button', on: () => cancel(app, l) }, 'Cancel') : null));
+      out.push(row(l, paused && l.state === 'active', ['active', 'missing', 'unknown'].includes(l.state)
+        ? el('button', { cls: 'x', type: 'button', on: () => cancel(app, l) }, 'Cancel') : null));
     }
-    if (gone.length) out.push(el('details', {}, el('summary', {}, `Cancelled (${gone.length})`),
-      ...gone.map((l) => el('div', { cls: 'row' }, el('div', { cls: 'tx' }, el('b', {}, l.label), el('small', {}, 'Cancelled'))))));
+    if (gone.length) out.push(el('details', {}, el('summary', {}, `Cancelled (${gone.length})`), ...gone.map((l) => row(l, false, null))));
     out.push(el('div', { cls: 'foot' }, lnk('What do these mean?', () => mean(() => links(app)))));
     main().replaceChildren(...out);
   }
@@ -187,7 +213,8 @@ export function client() {
 
   function mean(back = home) {
     const d = [['Opened', 'Someone arrived from outside the app. Repeat visits count.'], ['Days active', 'Days with at least one open, counted in UTC.'],
-      ['Previews', 'Chat apps fetch links to draw a preview. Counted apart, never as opens.'], ['May be incomplete', 'A count failed that day, so the real number could be higher.']];
+      ['Previews', 'Chat apps fetch links to draw a preview. Counted apart, never as opens.'], ['Last seen', 'The time of the latest open, not of any file the app loads.'],
+      ['May be incomplete', 'A count failed that day, so the real number could be higher. If even that failure could not be written down, nothing here can show it.']];
     show(top(lnk('‹ Back', back)), el('h1', {}, 'What these mean'), el('dl', {}, ...d.flatMap(([t, x]) => [el('dt', {}, t), el('dd', {}, x)])));
   }
 

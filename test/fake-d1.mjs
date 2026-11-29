@@ -3,7 +3,8 @@
 // statement rolls the whole batch back); a conditional statement matching no row reports changes: 0, not an error;
 // foreign keys are enforced. Fault hooks: failAt (the batch's statement index that throws, rolling back), loseAck
 // (commit, then throw as a lost acknowledgement), hold (an async function awaited before each batch, so tests can
-// interleave independent handlers between transactions).
+// interleave independent handlers between transactions). Card C5a: failRead (a function of the SQL; a plain .all() or
+// .first() whose SQL it accepts throws, as a failed D1 read does) and D1's limit of 100 bound values per statement.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 
@@ -11,13 +12,16 @@ class Stmt {
   constructor(d1, sql, params = []) { this.d1 = d1; this.sql = sql; this.params = params; }
   bind(...params) { return new Stmt(this.d1, this.sql, params); }
   exec() {
+    if (this.params.length > 100) throw new Error('too many SQL variables');
+    this.d1.seen.push(this.sql);
     const s = this.d1.db.prepare(this.sql);
     if (/^\s*(SELECT|WITH)\b/i.test(this.sql)) return { results: s.all(...this.params), meta: { changes: 0 } };
     const r = s.run(...this.params);
     return { results: [], meta: { changes: Number(r.changes) } };
   }
-  async first() { return this.exec().results[0] ?? null; }
-  async all() { return this.exec(); }
+  read() { if (this.d1.failRead?.(this.sql)) throw new Error('injected read failure'); return this.exec(); }
+  async first() { return this.read().results[0] ?? null; }
+  async all() { return this.read(); }
   async run() { return this.exec(); }
 }
 
@@ -26,7 +30,7 @@ export class FakeD1 {
     this.db = new DatabaseSync(':memory:');
     this.db.exec('PRAGMA foreign_keys = ON');
     for (const f of schemaFiles) this.db.exec(readFileSync(f, 'utf8'));
-    this.failAt = null; this.loseAck = false; this.hold = null; this.batches = 0;
+    this.failAt = null; this.loseAck = false; this.hold = null; this.batches = 0; this.failRead = null; this.seen = [];
   }
   prepare(sql) { return new Stmt(this, sql); }
   async batch(stmts) {

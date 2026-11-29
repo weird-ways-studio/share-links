@@ -73,7 +73,7 @@ test('make a link: label only in LABELS, hash only in the registry, token in the
   assert.equal(await t.open(token), 302);
   const o = (await t.call('/api/overview', { app: 'beat-em' })).body;
   assert.deepEqual(o.links.map((l) => [l.label, l.state]), [['Maya', 'active']]);
-  assert.deepEqual(o.apps, [{ app: 'beat-em', active: 1 }, { app: 'hello', active: 0 }]);
+  assert.deepEqual(o.apps, [{ app: 'beat-em', name: null, active: 1 }, { app: 'hello', name: null, active: 0 }]); // C5a adds name
 });
 
 test('a link\'s fields are checked before any challenge', async () => {

@@ -103,19 +103,3 @@ export async function applyPending({ LABELS: db, REGISTRY: reg }) {
   }
   return left;
 }
-
-// What the pages show: apps with active-link counts, an app's links (label, end, state), and the pause state.
-export async function overview(env, app, now) {
-  await applyPending(env);
-  const db = env.LABELS;
-  const pause = await db.prepare("SELECT value, state FROM journal WHERE kind = 'pause' ORDER BY seq DESC LIMIT 1").first();
-  const apps = (await env.REGISTRY.prepare('SELECT app FROM apps ORDER BY app').all()).results.map((a) => a.app);
-  const rows = (await db.prepare(`SELECT l.id, l.app, l.label, l.expires_at, (SELECT j.state FROM journal j WHERE j.kind = 'cancel'
-    AND j.token_hash = l.token_hash ORDER BY j.seq DESC LIMIT 1) AS cancel FROM labels l WHERE l.state = 'shown' ORDER BY l.id DESC`).all()).results
-    .map((l) => ({ id: l.id, app: l.app, label: l.label, expires_at: l.expires_at,
-      state: l.cancel === 'applied' ? 'cancelled' : l.cancel === 'pending' ? 'not_confirmed' : l.expires_at <= now ? 'ended' : 'active' }));
-  const pk = await db.prepare('SELECT count(*) AS count, max(created_at) AS last FROM passkeys').first();
-  return { ok: true, paused: pause?.value === 1, passkeys: { count: pk.count, last: pk.last }, pause_confirmed: !pause || pause.state === 'applied',
-    apps: apps.map((a) => ({ app: a, active: rows.filter((l) => l.app === a && l.state === 'active').length })),
-    links: typeof app === 'string' ? rows.filter((l) => l.app === app) : [] };
-}
