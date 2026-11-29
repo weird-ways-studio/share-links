@@ -41,6 +41,10 @@ export function createDashboard({ actions = ACTIONS, keys, now = () => Date.now(
     try { body = await request.json(); } catch { return json(400, { ok: false, why: 'bad_request' }); }
     if (typeof body !== 'object' || body === null) return json(400, { ok: false, why: 'bad_request' });
     const ctx = { session: who.session, rp, now: now(), kind: body.kind, fields: body.fields };
+    const spec = typeof ctx.kind === 'string' && Object.hasOwn(actions, ctx.kind) ? actions[ctx.kind] : null;
+    if (spec?.ready && !spec.ready(env) && (pathname === '/api/challenge' || pathname === '/api/act')) {
+      return text(503, 'This page is not available right now.'); // e.g. making a link with no gate origin configured
+    }
     if (pathname === '/api/challenge') {
       const r = await createActionChallenge(env.LABELS, actions, ctx);
       return json(r.ok ? 200 : 400, r);

@@ -54,7 +54,7 @@ async function setup() {
   const dump = (d) => JSON.stringify(d.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
     .map(({ name }) => d.db.prepare(`SELECT * FROM "${name}"`).all()), (k, v) => (v instanceof Uint8Array ? [...v] : v));
   const tokenOf = (link) => new URL(link).searchParams.get('s');
-  return { labels, registry, env, call, act, gate, open, dump, tokenOf, responses, tick: (ms) => { clock += ms; } };
+  return { pk, labels, registry, env, call, act, gate, open, dump, tokenOf, responses, tick: (ms) => { clock += ms; } };
 }
 
 test('make a link: label only in LABELS, hash only in the registry, token in the one response; the gate lets it in', async () => {
@@ -206,18 +206,54 @@ test('ended links show as ended; cancelled links group apart', async () => {
   assert.deepEqual(o.links.map((l) => [l.label, l.state]), [['B', 'ended'], ['A', 'cancelled']]);
 });
 
-test('Stage C rows for link actions: negatives refused, positives accepted (outcome 7)', async () => {
+test('Stage C rows for link actions, route by route: every refusal leaves no record and no registry effect (outcome 7)', async () => {
   const t = await setup();
-  for (const [kind, fields] of [['mint', { app: 'beat-em', label: 'S', days: 3 }], ['pause', {}], ['unpause', {}]]) {
-    assert.equal((await t.act(kind, fields, { jwt: null })).status, 403, `${kind} without Access`);
-    const c = (await t.call('/api/challenge', { kind, fields })).body;
-    assert.equal((await t.call('/api/act', { kind, fields, challengeId: c.id })).status, 403, `${kind} without an assertion`);
-    assert.equal((await t.act(kind, fields)).status, 200, `${kind} accepted`);
+  await t.act('mint', { app: 'beat-em', label: 'Base', days: 3 }); // link 1, for the cancel rows
+  const stranger = await softPasskey();
+  const state = () => JSON.stringify([t.labels.db.prepare('SELECT * FROM labels').all(),
+    t.labels.db.prepare('SELECT * FROM journal').all()]) + t.dump(t.registry); // records and registry effects
+  const rows = [['mint', { app: 'beat-em', label: 'S', days: 3 }], ['cancel', { link: 1 }], ['pause', {}], ['unpause', {}]];
+  for (const [kind, fields] of rows) {
+    const before = state();
+    const fresh = async () => (await t.call('/api/challenge', { kind, fields })).body;
+    const sign = (c, pk = t.pk) => pk.assert({ challenge: c.options.challenge, origin: ORIGIN, rpId: RP });
+    const post = (c, response, opts) => t.call('/api/act', { kind, fields, challengeId: c.id, response }, opts);
+    let c = await fresh();
+    assert.equal((await post(c, await sign(c), { jwt: null })).status, 403, `${kind}: no Access`);
+    assert.equal((await post(c, undefined)).status, 403, `${kind}: no assertion`);
+    assert.equal((await post(c, await sign(c, stranger))).status, 403, `${kind}: foreign passkey`);
+    t.labels.db.prepare('UPDATE action_challenges SET expires_at = ? WHERE id = ?').run(Date.now() - 1, c.id);
+    assert.equal((await post(c, await sign(c))).status, 403, `${kind}: stale challenge`);
+    assert.equal(state(), before, `${kind}: refusals left no record`);
+    c = await fresh();
+    const good = await sign(c);
+    assert.equal((await post(c, good)).status, 200, `${kind}: accepted`);
+    const after = state();
+    assert.equal((await post(c, good)).status, 403, `${kind}: replayed assertion`);
+    assert.equal(state(), after, `${kind}: the replay left no record`);
   }
-  const c = (await t.call('/api/challenge', { kind: 'cancel', fields: { link: 1 } })).body;
-  assert.equal((await t.call('/api/act', { kind: 'cancel', fields: { link: 1 }, challengeId: c.id })).status, 403);
-  assert.equal((await t.act('cancel', { link: 1 })).status, 200);
   assert.equal((await t.call('/api/overview', {}, { jwt: null })).status, 403, 'overview without Access');
+});
+
+test('making a link needs a valid gate origin: missing or malformed refuses, nothing is made', async () => {
+  for (const origin of [undefined, '', 'http://gate.example.test', 'https://gate.example.test/path', 'not a url']) {
+    const t = await setup();
+    t.env.GATE_ORIGIN = origin;
+    assert.equal((await t.call('/api/challenge', { kind: 'mint', fields: { app: 'beat-em', label: 'x', days: 3 } })).status, 503, String(origin));
+    assert.equal(t.labels.db.prepare('SELECT count(*) AS n FROM labels').get().n, 0);
+    assert.equal((await t.act('pause', {})).status, 200, 'other actions still work');
+  }
+});
+
+test('a pause is never confirmed without its registry effect (missing state row)', async () => {
+  const t = await setup();
+  t.registry.db.exec('DELETE FROM state');
+  const r = await t.act('pause', {});
+  assert.deepEqual([r.status, r.body.confirmed], [200, false]);
+  assert.equal(t.labels.db.prepare('SELECT state FROM journal').get().state, 'pending');
+  t.registry.db.exec('INSERT INTO state (id, generation) VALUES (1, 7)');
+  assert.equal((await t.call('/api/overview', {})).body.pause_confirmed, true);
+  assert.equal(t.registry.db.prepare('SELECT paused_all FROM state').get().paused_all, 1);
 });
 
 test('M10: a label and a token stay where they belong (outcome 9)', async () => {

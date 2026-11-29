@@ -21,11 +21,15 @@ export const endOf = (now, days) => (Math.floor(now / DAY) + days) * DAY; // the
 
 const journalStmt = (db, c, from) => db.prepare(`INSERT INTO journal (kind, token_hash, app, value, claim, created_at)
   ${from} AND ${c.sql}`);
+export function httpsOrigin(v) { // the gate's origin, needed to write a link out; anything else refuses making links
+  try { const u = new URL(v); return u.protocol === 'https:' && u.origin === v; } catch { return false; }
+}
 const confirmIn = (db, table, c) => db.prepare(`SELECT 1 FROM ${table} WHERE claim = ?`).bind(c.claim);
 
 export const LINK_ACTIONS = {
   mint: {
     fields: ['app', 'label', 'days'],
+    ready: (env) => httpsOrigin(env.GATE_ORIGIN),
     valid: (f) => APP.test(f.app) && goodLabel(f.label) && DAYS.includes(f.days),
     async prepare(f, now) { const token = mintToken(); return { token, hash: await hashToken(token), expires: endOf(now, f.days) }; },
     completion: (db, c, f, x) => ({ effect: 0, confirm: confirmIn(db, 'labels', c), statements: [
@@ -60,7 +64,7 @@ async function finishMint(env, { hash, token, expires }, app) {
       .bind(hash).run();
     if (shown.meta.changes !== 1) return { ok: false, why: 'not_made' };
   } catch { return { ok: false, why: 'not_confirmed' }; } // the page says: if you did not see a link, cancel it
-  return { ok: true, link: `${env.GATE_ORIGIN ?? ''}/a/${app}/?s=${token}`, expires };
+  return { ok: true, link: `${env.GATE_ORIGIN}/a/${app}/?s=${token}`, expires };
 }
 
 async function confirmed(env, claim) {
@@ -90,6 +94,9 @@ export async function applyPending({ LABELS: db, REGISTRY: reg }) {
           reg.prepare('UPDATE links SET revoked = 1 WHERE token_hash = ?').bind(e.token_hash)]);
       } else {
         await reg.batch([reg.prepare('UPDATE state SET paused_all = ?, pause_seq = ? WHERE id = 1 AND pause_seq < ?').bind(e.value, e.seq, e.seq)]);
+        // Landed, or superseded by a newer pause (zero rows is legitimate then); a missing state row is neither.
+        const st = await reg.prepare('SELECT pause_seq FROM state WHERE id = 1').first();
+        if (!st || st.pause_seq < e.seq) { left++; continue; }
       }
       await db.prepare("UPDATE journal SET state = 'applied' WHERE seq = ? AND state = 'pending'").bind(e.seq).run();
     } catch { left++; }
