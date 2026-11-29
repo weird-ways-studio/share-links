@@ -29,7 +29,7 @@ const GATE_LINES = [
   'while [ "$c" != "$anchor" ]; do',
   '  [ "$merger" = "$owner" ] || fail "$c (pull request $num) was merged by $merger, not $owner"',
   // Every review must have the expected shape: an odd entry ({}) refuses rather than being skipped (Codex, 2026-11-29).
-  '  test "$(jq -r \'all(.[]; (.user.login | type) == "string" and (.state | type) == "string" and (.commit_id | type) == "string")\' <<<"$reviews")" = true || fail "pull request $num has a review of unexpected shape"',
+  '  test "$(jq -r \'type == "array" and all(.[]; (.user.login | type) == "string" and (.state | type) == "string" and (.commit_id | type) == "string")\' <<<"$reviews")" = true || fail "pull request $num has a review of unexpected shape"',
 ];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
