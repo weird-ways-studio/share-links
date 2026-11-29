@@ -39,3 +39,24 @@ CREATE TABLE enroll_requests (
   claim TEXT
 );
 CREATE UNIQUE INDEX one_waiting_request ON enroll_requests (state) WHERE state = 'waiting';
+-- Part C4c: private labels (never in the registry, the gate or a URL) and the journal of narrowing actions.
+CREATE TABLE labels (
+  id INTEGER PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE CHECK (length(token_hash) = 64),
+  app TEXT NOT NULL,
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 60),
+  expires_at INTEGER NOT NULL, -- unix ms, absolute (UTC midnight)
+  state TEXT NOT NULL CHECK (state IN ('minting', 'shown', 'void')),
+  claim TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE journal (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, -- only grows
+  kind TEXT NOT NULL CHECK (kind IN ('cancel', 'pause')),
+  token_hash TEXT, -- cancel: the immutable target (never a registry row id)
+  app TEXT,
+  value INTEGER NOT NULL CHECK (value IN (0, 1)), -- pause: 1 pause, 0 un-pause
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'applied')),
+  claim TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);

@@ -4,12 +4,14 @@
 //   LABELS (D1, schema/labels.sql)  REGISTRY (D1, schema/registry.sql; later parts)
 //   ACCESS_TEAM_DOMAIN  ACCESS_AUD  OWNER_EMAIL  DASHBOARD_ORIGIN (relying-party id and expected origin)
 //   ENROLL_CODE (secret, set only by Ben in the Cloudflare dashboard; card C4b)
-// Part C4a ships no owner actions: later parts register theirs in ACTIONS. C4b adds enrollment. Pages are C4e.
+//   GATE_ORIGIN (the gate's https origin, used only to write a new link out in full; card C4c)
+// Owner actions: C4c's link actions (make, cancel, pause, un-pause). C4b adds enrollment. Pages are C4e.
 import { accessOf } from './dash-access.mjs';
 import { createActionChallenge, authorizeAction } from './dash-passkeys.mjs';
 import { startEnrollment, registrationChallenge, completeEnrollment } from './dash-enroll.mjs';
+import { LINK_ACTIONS, overview } from './dash-links.mjs';
 
-export const ACTIONS = {};
+export const ACTIONS = LINK_ACTIONS;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 const HEADERS = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer',
@@ -46,7 +48,13 @@ export function createDashboard({ actions = ACTIONS, keys, now = () => Date.now(
     if (pathname === '/api/act') {
       const r = await authorizeAction(env.LABELS, actions,
         { ...ctx, challengeId: body.challengeId, response: body.response });
-      return json(r.ok ? 200 : 403, r);
+      if (!r.ok) return json(403, r);
+      const out = actions[ctx.kind].apply ? await actions[ctx.kind].apply(env, r, ctx.fields) : { ok: true };
+      return json(200, out); // a refused second step is still an authorized action: 200 with ok false and why
+    }
+    if (pathname === '/api/overview') {
+      if (!env.REGISTRY) return text(503, 'This page is not available right now.');
+      return json(200, await overview(env, body.app, ctx.now));
     }
     if (pathname === '/api/enroll/start') {
       const r = await startEnrollment(env.LABELS, { ...ctx, mode: body.mode });

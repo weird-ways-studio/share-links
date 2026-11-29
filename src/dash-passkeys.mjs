@@ -10,7 +10,9 @@ export const CHALLENGE_MS = 120_000;
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-// actions: { kind: { fields: [name, ...], completion(db, claimed, fields) -> { statements, effect, confirm } } }:
+// actions: { kind: { fields: [name, ...], prepare?(fields, now) -> extra, completion(db, claimed, fields, extra) ->
+// { statements, effect, confirm } } }: prepare (optional) computes values the action needs before its batch (a new
+// link's token, its expiry) and returns them to the caller with the result;
 // statements are prepared D1 statements, each conditional on `claimed` (an SQL condition with its two parameters;
 // claimed.claim is the claim value); effect is the index of the one-row completion effect among them; confirm is a
 // statement that returns a row only if that effect, stamped with claimed.claim, is durable (the lost-reply check).
@@ -24,6 +26,7 @@ export function canonicalAction(actions, kind, fields) {
   if (keys.length !== spec.fields.length || !spec.fields.every((k) => keys.includes(k))) return null;
   const values = spec.fields.map((k) => fields[k]);
   if (!values.every((v) => typeof v === 'string' ? v.length <= 200 : Number.isSafeInteger(v))) return null;
+  if (spec.valid && !spec.valid(fields)) return null; // each action's own field rules, checked before any challenge
   return JSON.stringify([kind, ...values]);
 }
 
@@ -64,7 +67,8 @@ export async function authorizeAction(db, actions, { session, challengeId, kind,
   const claim = hex(16);
   const claimed = { sql: 'EXISTS (SELECT 1 FROM action_challenges WHERE id = ? AND claim = ?)', params: [challengeId, claim],
     claim };
-  const done = actions[kind].completion(db, claimed, fields);
+  const extra = actions[kind].prepare ? await actions[kind].prepare(fields, now) : {};
+  const done = actions[kind].completion(db, claimed, fields, extra);
   const batch = [
     db.prepare(`UPDATE action_challenges SET used = 1, claim = ?1, committed_at = ${NOW_SQL}
       WHERE id = ?2 AND used = 0 AND expires_at > ${NOW_SQL} AND sub = ?3 AND iat = ?4 AND action = ?5
@@ -80,8 +84,8 @@ export async function authorizeAction(db, actions, { session, challengeId, kind,
     // Unknown outcome (lost acknowledgement, or rolled back): success only if the completion effect stamped with
     // this batch's claim is durable (the claim alone could have committed with a zero-row effect).
     const back = await done.confirm.first();
-    return back ? { ok: true } : { ok: false, why: 'not_confirmed' };
+    return back ? { ok: true, claim, extra } : { ok: false, why: 'not_confirmed' };
   }
   const ok = res[0].meta.changes === 1 && res[2 + done.effect].meta.changes === 1;
-  return ok ? { ok: true } : { ok: false, why: 'refused' };
+  return ok ? { ok: true, claim, extra } : { ok: false, why: 'refused' };
 }
