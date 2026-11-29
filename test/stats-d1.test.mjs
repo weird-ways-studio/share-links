@@ -56,7 +56,18 @@ test('days are UTC calendar days', () => {
 test('nothing in the gate code reads app-sent data into stats: no body, query or app header reaches a write', () => {
   const src = readFileSync(new URL('src/stats.mjs', root), 'utf8');
   assert.doesNotMatch(src, /\.body|\.json\(|\.text\(|searchParams|formData/);
-  for (const f of readdirSync(new URL('src/', root))) {
+  // Every module the gate Worker loads (its import graph from src/index.mjs); the dashboard (card C4) handles
+  // labels by design and is not part of the gate bundle (test/dashboard-c4a.test.mjs proves the graph).
+  const gate = new Set();
+  const walk = (f) => {
+    if (gate.has(f)) return;
+    gate.add(f);
+    const code = readFileSync(new URL(`src/${f}`, root), 'utf8');
+    for (const [, spec] of code.matchAll(/^import[^'"]*['"]\.\/([^'"]+)['"]/gm)) walk(spec);
+  };
+  walk('index.mjs');
+  assert.ok(gate.size >= 5 && readdirSync(new URL('src/', root)).filter((f) => !f.startsWith('dash')).every((f) => gate.has(f) || f === 'inert.mjs'));
+  for (const f of gate) {
     const code = readFileSync(new URL(`src/${f}`, root), 'utf8').replace(/\/\/.*$/gm, ''); // comments may say what is excluded
     assert.doesNotMatch(code, /label/i, `${f} handles labels (tension b)`);
   }
