@@ -51,8 +51,10 @@ export const STAGE_B = Object.freeze([
   B('B2', 'discovery', 'deploy the existing gate script byte-identical: refused'),
   B('B3', 'release', 'create and drop a canary table on the scratch D1: refused'),
   B('B4', 'discovery', 'create and drop a canary table on the scratch D1: refused'),
-  B('B5', 'release', "set the dashboard Access session to its captured value: refused"),
-  B('B6', 'discovery', "set the dashboard Access session to its captured value: refused"),
+  // B5/B6 moved to card C7 f4671293, where Ben's own Access login proves them (Ben, chat 2026-11-28, C3b-1 Q1 item 3):
+  // these keys hold no Access permission, so they cannot capture the app. Excluded here: neither counts nor blocks.
+  { ...B('B5', 'release', 'Access edit with the release key: moved to C7 (Ben\'s Access login proves it)'), kind: 'excluded' },
+  { ...B('B6', 'discovery', 'Access edit with the discovery key: moved to C7 (Ben\'s Access login proves it)'), kind: 'excluded' },
   { ...B('B7', 'release', "download a Worker script's content: refused (a success is a scope finding)"), admin: false },
   B('B8', 'release', "patch a Worker's settings to their captured value: refused"),
   B('B9', 'discovery', 'create a canary KV namespace: refused'),

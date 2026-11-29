@@ -8,7 +8,7 @@
 // never killed. Exit 0 all held, 1 not all held, 2 usage, 3 stopped, 4 recovery needed, 5 report not written.
 //   node scripts/m7-run.mjs --stage A|B --config FILE --out DIR [--authorised]
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, constants as C, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants as C, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runStage, STAGE_A, STAGE_B } from './check/m7.mjs';
@@ -28,14 +28,22 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
   // Every evidence file: opened without following a symlink (O_NOFOLLOW; a symlink placed in a reused folder throws,
   // so raw evidence can never land in the checkout), made private BEFORE any byte is written (a reused 0644 file too),
   // and only ever a regular file.
-  const put = (name, text, flags) => {
+  // The opened descriptor itself is checked before any byte changes: a regular file with exactly one link (a hard link
+  // into the checkout has two), then truncated (when replacing) and written.
+  const put = (name, text, flags, truncate) => {
     const p = join(out, name);
     try { if (!lstatSync(p).isFile()) throw new Error(`${name} is not a regular file`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const fd = openSync(p, flags | C.O_WRONLY | C.O_CREAT | C.O_NOFOLLOW, 0o600);
-    try { fchmodSync(fd, 0o600); writeSync(fd, text); } finally { closeSync(fd); }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1) throw new Error(`${name} is linked elsewhere: refused`);
+      fchmodSync(fd, 0o600);
+      if (truncate) ftruncateSync(fd, 0);
+      writeSync(fd, text);
+    } finally { closeSync(fd); }
   };
-  const write = (name, v) => put(name, typeof v === 'string' ? v : JSON.stringify(v, null, 2), C.O_TRUNC);
-  const journal = (e) => put(`journal-${stage}.jsonl`, `${JSON.stringify(e)}\n`, C.O_APPEND);
+  const write = (name, v) => put(name, typeof v === 'string' ? v : JSON.stringify(v, null, 2), 0, true);
+  const journal = (e) => put(`journal-${stage}.jsonl`, `${JSON.stringify(e)}\n`, C.O_APPEND, false);
   const save = (id, v) => write(`${id}.json`, v);
   const roster = stage === 'A' ? STAGE_A : STAGE_B;
   const auth = authorised ? new Set(roster.filter((a) => a.ben).map((a) => a.id)) : new Set();

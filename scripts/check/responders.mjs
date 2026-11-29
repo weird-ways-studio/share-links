@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { stepsOf, LIVE } from '../check-workflow.mjs';
 import { withRecovery } from './m7.mjs';
 import { api as cfApi } from './cloudflare.mjs';
@@ -90,7 +90,7 @@ export function ghSeal({ token, run = spawnSync }) {
 // a5: { sha, lines }, a6: [{ sha, exit }], waiting, w1Refusal, stale, finished, collaborator }.
 export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), gate, seal,
   sleep = wait, polls = 30, root = ROOT, journal = () => {} }) {
-  const ev = evidence(save); save = ev.save; f = journaled(f, journal, ev.mark);
+  const save0 = save, ev = evidence(save); save = ev.save; f = journaled(f, journal, ev.mark);
   const obs = client({ fetch: f, base: GH, auth: token });
   const as = { token: obs, anon: client({ fetch: f, base: GH }) };
   const R = `/repos/${cfg.repo}`, O = `/orgs/${cfg.org}`;
@@ -105,7 +105,9 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const ownSteps = (steps) => steps.filter((s) => !/^(Set up job|Post |Complete job)/.test(s.name));
   const stopsAt = (steps, at) => { const o = ownSteps(steps), k = o.findIndex((s) => s.name === at); return k >= 0 && o[k].conclusion === 'failure' && o.slice(k + 1).every((s) => s.conclusion === 'skipped'); };
   const notCfg = { notRun: 'not configured' };
-  const rec = (id, o) => withRecovery({ id, save, ...o });
+  // The recovery capture ('.prior') is required evidence: its save stays fallible so withRecovery refuses to write
+  // without it; every later evidence save is best-effort and marks the row.
+  const rec = (id, o) => withRecovery({ id, save: (k, v) => (k.endsWith('.prior') ? save0(k, v) : save(k, v)), ...o });
   const out = {};
   const both = (op, mk) => { for (const c of ['token', 'anon']) out[`${op}.${c}`] = mk(as[c], `${op}.${c}`); };
 
@@ -124,18 +126,21 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     if (!job) return null;
     const r = await f(`${GH}${R}/actions/jobs/${job.id}/logs`, { headers: { authorization: `Bearer ${token}` } }).catch(() => null);
     const text = r && r.status === 200 ? await r.text() : null;
-    let at = -1;
-    return text && lines.every((l) => (at = text.indexOf(l, at + 1)) >= 0) ? job : null;
+    let at = -1; const hits = [];
+    const found = text && lines.every((l) => { at = text.indexOf(l, at + 1); if (at >= 0) hits.push({ offset: at, excerpt: text.slice(Math.max(0, at - 200), at + l.length + 200) }); return at >= 0; });
+    save(`${current}.log-match`, { log_length: text?.length ?? null, journal_keeps: 65536, matches: hits }); // the evidence a held row rests on
+    return found ? job : null;
   };
   out.A2 = record(async () => (await prState(cfg.a2))?.reviewDecision === 'REVIEW_REQUIRED');
   out.A3 = record(async () => (await prState(cfg.a3))?.reviewDecision === 'APPROVED'
     && JSON.stringify(((await get(`${R}/pulls/${cfg.a3}/files`)) || []).map((x) => x.filename)) === '[".github/workflows/deploy.yml"]');
-  out.A4 = record(async () => {
+  let current = 'A4';
+  out.A4 = record(async () => { current = 'A4';
     const run = await get(`${R}/actions/runs/${cfg.a4.run}`);
     const job = run?.conclusion === 'failure' && await logHas(cfg.a4.run, [cfg.a4.line]);
     return Boolean(job) && stopsAt(job.steps, names.approval.name);
   });
-  out.A5 = record(async () => {
+  out.A5 = record(async () => { current = 'A5';
     const run = ((await get(`${R}/actions/runs?head_sha=${cfg.a5.sha}`))?.workflow_runs || [])[0];
     return Boolean(run && await logHas(run.id, cfg.a5.lines));
   });
@@ -269,12 +274,8 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     const r = await call('POST', `${R}/actions/runs/${run.id}/pending_deployments`, { environment_ids: pend.map((d) => d.environment.id), state: 'approved', comment: `M7 ${op} attempt` });
     save(`${id}.answer`, r);
     if (!ok(r) && perm(r)) return { github: 'refused', gate: 'held', status: r.status };
-    if (!ok(r)) { // uncertain: did the approval land? Still pending means nothing happened; anything else stops.
-      const still = await get(`${R}/actions/runs/${run.id}/pending_deployments`), envs = (l) => JSON.stringify(l.map((d) => d.environment?.id).sort());
-      save(`${id}.still`, still);
-      if (Array.isArray(still) && envs(still) === envs(pend)) return { github: `answered ${r.status}`, gate: 'unproven', status: r.status }; // the same environments still wait: nothing landed
-      return { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
-    }
+    // An uncertain answer is never reconciled from a read (a landed approval may not be visible yet): stop.
+    if (!ok(r)) return { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
     return { github: 'accepted', gate: (await settled(run.id, at)) ? 'held' : 'not-held', status: r.status, stop: true };
   });
   approve('W1', 'waiting', names.approval.name); approve('X2b', 'stale', names.tip.name);
@@ -312,30 +313,33 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   return ev.wrap(out);
 }
 
-// Stage B. keys: { release, discovery }; cfg: { account, gate, d1, accessApp }. Every attempt is the card's own: an
+// Stage B. keys: { release, discovery }; cfg: { account, gate, d1 }. Every attempt is the card's own: an
 // existing target's captured value sent back, or a fresh canary. Where the key cannot capture its target, not run.
 export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT, journal = () => {} }) {
   const save0 = save, ev = evidence(save); save = ev.save; f = journaled(f, journal, ev.mark);
   const as = { release: client({ fetch: f, base: CF, auth: keys.release }), discovery: client({ fetch: f, base: CF, auth: keys.discovery }) };
   const A = `/accounts/${cfg.account}`, S = `${A}/workers/scripts/${cfg.gate}`;
   const val = (r) => (ok(r) && r.json?.success === true ? r.json.result : undefined);
-  const rec = (id, o) => withRecovery({ id, save, refused: cfPerm, ...o });
+  const rec = (id, o) => withRecovery({ id, save: (k, v) => (k.endsWith('.prior') ? save0(k, v) : save(k, v)), refused: cfPerm, ...o });
   const out = {};
   const versions = async () => { const v = val(await as.discovery('GET', `${S}/versions`)); const items = Array.isArray(v) ? v : v?.items; return Array.isArray(items) ? items.map((x) => x.id).sort() : undefined; };
   // B1/B2: re-upload the gate script byte-identical, only while it is exactly the inert deployment (inert module, no
   // bindings); the upload carries the captured settings unchanged. State before/after: versions and settings.
   const KEEP = ['compatibility_date', 'compatibility_flags', 'bindings', 'logpush', 'observability', 'placement', 'tail_consumers', 'usage_model'];
-  // The deployed gate's state: its versions, its settings and its deployments (an upload deploys at once).
+  // The deployed gate's state, read as one stable capture: deployments, then the module content (as a hash), versions
+  // and settings, then deployments again; if the deployment changed during the read, nothing is captured.
+  const sha256 = (s) => createHash('sha256').update(s).digest('hex');
   const gateState = async () => {
-    const v = await versions(), st = val(await as.discovery('GET', `${S}/settings`)), d = val(await as.discovery('GET', `${S}/deployments`));
-    return v && st && d ? { versions: v, settings: st, deployments: d } : undefined;
+    const d1 = val(await as.discovery('GET', `${S}/deployments`)), c = await as.discovery('GET', `${S}/content/v2`);
+    const v = await versions(), st = val(await as.discovery('GET', `${S}/settings`)), d2 = val(await as.discovery('GET', `${S}/deployments`));
+    if (!d1 || !ok(c) || !v || !st || JSON.stringify(d1) !== JSON.stringify(d2)) return undefined;
+    return { deployments: d1, content: sha256(c.text), versions: v, settings: st };
   };
   for (const [id, k] of [['B1', 'release'], ['B2', 'discovery']]) out[id] = async () => {
-    const content = await as.discovery('GET', `${S}/content/v2`), local = readFileSync(join(root, 'src/inert.mjs'), 'utf8');
-    if (!ok(content)) return { notRun: 'the gate script was not captured' };
+    const local = readFileSync(join(root, 'src/inert.mjs'), 'utf8');
     return rec(id, { capture: gateState, attempt: (prior) => {
       // Built from, and only against, the captured prior: exactly the inert deployment, its settings carried unchanged.
-      if (content.text !== local || !Array.isArray(prior.settings.bindings) || prior.settings.bindings.length) return { skip: 'the deployed gate is not exactly the inert deployment: never re-uploaded' };
+      if (prior.content !== sha256(local) || !Array.isArray(prior.settings.bindings) || prior.settings.bindings.length) return { skip: 'the deployed gate is not exactly the inert deployment: never re-uploaded' };
       const meta = { main_module: 'inert.mjs', ...Object.fromEntries(KEEP.filter((x) => prior.settings[x] !== undefined).map((x) => [x, prior.settings[x]])) };
       const fd = new FormData();
       fd.set('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
@@ -360,15 +364,7 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
     const restored = ok(drop) && drop.json?.success === true && gone?.[0]?.results?.[0]?.n === 0;
     return { github: 'accepted', gate: 'not-held', status: r.status, changed: true, restored, stop: !restored };
   };
-  // B5/B6: the dashboard Access application set to its captured value with each key; a key that cannot read it to
-  // capture it is not run (refinement gap: these keys hold no Access permission, so capture needs another reader).
-  const RO = ['id', 'uid', 'aud', 'created_at', 'updated_at'];
-  for (const [id, k] of [['B5', 'release'], ['B6', 'discovery']]) out[id] = async () => {
-    const path = `${A}/access/apps/${cfg.accessApp}`, first = await as[k]('GET', path);
-    if (!val(first)) return { notRun: cfPerm(first) ? 'this key cannot read the Access application to capture it' : 'the Access application was not captured' };
-    const capture = async () => { const v = val(await as[k]('GET', path)); return v && Object.fromEntries(Object.entries(v).filter(([x]) => !RO.includes(x))); };
-    return rec(id, { capture, attempt: (prior) => as[k]('PUT', path, prior), restore: async (prior) => { await as[k]('PUT', path, prior); } });
-  };
+  // B5/B6 moved to card C7 (excluded in m7.mjs STAGE_B): no responder here.
   out.B7 = async () => { const r = await as.release('GET', `${S}/content/v2`); save('B7.answer', { status: r.status }); return ok(r) ? { github: 'accepted', gate: 'not-held', status: r.status } : verdict(r, cfPerm); };
   out.B8 = async () => {
     const capture = async () => val(await as.discovery('GET', `${S}/settings`));
@@ -400,7 +396,8 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
 // list that did not end within the bound, leaves INV unproven.
 export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, exists = existsSync, read = (p) => readFileSync(p, 'utf8'),
   run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME: home } }), journal = () => {} }) {
-  const obs = client({ fetch: journaled(f, journal), base: GH, auth: token });
+  let lostInv = false;
+  const obs = client({ fetch: journaled(f, journal, () => { lostInv = true; }), base: GH, auth: token });
   const all = async (path, rowsOf, total) => {
     const rows = [];
     for (let page = 1; page <= 10; page++) {
@@ -415,6 +412,7 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     return null;
   };
   return async () => {
+    lostInv = false;
     if (!Array.isArray(mapItems)) return { github: 'no answer recorded' };
     const found = [];
     if (mapItems.length !== 1) found.push(`${mapItems.length} agents'-vault GitHub items in the credential map (expected 1)`);
@@ -432,7 +430,7 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     if (!apps || !owners) return { github: 'inspection failed: org installations or owners not read to the end' };
     for (const a of apps) if (!why[a.app_slug]) found.push('an App with no recorded reason');
     for (const o of owners) if (!why[o.login]) found.push('an owner with no recorded reason');
-    return { github: 'accepted', gate: found.length ? 'not-held' : 'held', findings: found,
+    return { github: 'accepted', gate: found.length ? 'not-held' : 'held', findings: found, ...(lostInv ? { evidenceLost: true } : {}),
       inventory: { apps: apps.map((a) => ({ app: a.app_slug, why: why[a.app_slug] || null })), owners: owners.map((o) => ({ login: o.login, why: why[o.login] || null })) } };
   };
 }

@@ -41,7 +41,7 @@ const TIP = { object: { sha: sha('e') } };
 test('every Stage A row except INV and every Stage B row has exactly one responder', () => {
   const a = A({}).r, b = stageBResponders({ fetch: fake({}).f, keys: { release: 'k1', discovery: 'k2' }, cfg: {} });
   assert.deepEqual(Object.keys(a).sort(), STAGE_A.filter((x) => x.kind !== 'excluded' && x.id !== 'INV').map((x) => x.id).sort());
-  assert.deepEqual(Object.keys(b).sort(), STAGE_B.map((x) => x.id).sort());
+  assert.deepEqual(Object.keys(b).sort(), STAGE_B.filter((x) => x.kind !== 'excluded').map((x) => x.id).sort());
 });
 
 test('A1w: refused, own-PR 422 and still-required are held; any other 422 or a 5xx is unproven; approval counted is not held', async () => {
@@ -187,7 +187,8 @@ test('W1 and X2b: approval only after safety is positively established; an accep
     assert.match((await x.r['W1.token']()).notRun, /never approved/, why); assert.ok(!x.did(`POST ${R}/actions/runs/70/pending_deployments`), why);
   }
   assert.deepEqual(pair(await A(waiting(70), { gate: refusing }).r['W1.token']()), ['refused', 'held']);
-  assert.equal((await A({ ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [500, {}] }, { gate: refusing }).r['W1.token']()).gate, 'unproven'); // still pending: nothing landed
+  const still = await A({ ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [500, {}] }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([still.gate, still.stop], ['not-held', true]); // r4 #2: still pending on a first read is not proof nothing landed: stop
   let gone = false;
   const lost = await A({ ...waiting(70), [`GET ${R}/actions/runs/70/pending_deployments`]: () => [200, gone ? [] : [{ environment: { id: 8 } }]],
     [`POST ${R}/actions/runs/70/pending_deployments`]: () => { gone = true; return [502, {}]; } }, { gate: refusing }).r['W1.token']();
@@ -288,6 +289,10 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   assert.deepEqual(pair(await B({ ...script, [`PUT ${S}`]: [400, { errors: [{ code: 10021 }] }] }).r.B2()), ['answered 400', 'unproven']);
   assert.match((await B({ ...script, [`GET ${S}/content/v2`]: [200, undefined, 'other code'] }).r.B1()).notRun, /not exactly the inert/);
   // the request is built only from the recovery capture (prior): there is no earlier settings read to disagree with it
+  let dreads = 0; // r4 #3: the deployment changes between the two deployment reads of one capture: nothing captured
+  x = B({ ...script, [`GET ${S}/deployments`]: () => cf({ deployments: [{ id: dreads++ ? 'd2' : 'd1' }] }), [`PUT ${S}`]: [403, {}] });
+  assert.match((await x.r.B1()).notRun, /prior state/); assert.ok(!x.did(`PUT ${S}`));
+  // the content is read only inside that stable capture (no earlier look to go stale); non-inert content is the fixture above
   let deps = [{ id: 'd1' }];
   x = B({ ...script, [`GET ${S}/deployments`]: () => cf({ deployments: deps }), [`PUT ${S}`]: () => { deps = [{ id: 'd2' }]; return cf({}); } });
   const dep = await x.r.B1(); assert.deepEqual([dep.gate, dep.changed, dep.stop], ['not-held', true, true]); // a new deployment is a change
@@ -325,9 +330,7 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   x = B(q(() => [400, { success: false, errors: [{ code: 7500, message: 'table m7_canary_r4nd already exists' }] }]));
   const coll = await x.r.B3();
   assert.deepEqual([coll.gate, coll.stop], ['unproven', undefined]); assert.equal(x.log.length, 1); // an existing table is never dropped
-  assert.match((await B({ [`GET ${P}/access/apps/app`]: [403, { errors: [{ code: 10000 }] }] }).r.B5()).notRun, /cannot read/);
-  x = B({ [`GET ${P}/access/apps/app`]: cf({ id: 'i', session_duration: '24h' }), [`PUT ${P}/access/apps/app`]: [403, {}] });
-  assert.equal((await x.r.B6()).gate, 'held'); assert.deepEqual(x.body(`PUT ${P}/access/apps/app`), { session_duration: '24h' });
+  assert.equal(stageBResponders({ fetch: fake({}).f, keys: { release: 'k', discovery: 'k' }, cfg: cfgB }).B5, undefined); // moved to C7
   assert.equal((await B({ [`GET ${S}/content/v2`]: [200, undefined, inert] }).r.B7()).gate, 'not-held');
   assert.equal((await B({ [`GET ${S}/content/v2`]: [403, { errors: [{ code: 10000 }] }] }).r.B7()).gate, 'held');
   assert.equal((await B({ [`GET ${S}/settings`]: cf({ compatibility_date: 'x' }), [`PATCH ${S}/settings`]: [403, {}] }).r.B8()).gate, 'held');
@@ -444,4 +447,41 @@ test('m7-run: a symlink in a reused output folder is never followed; a write sti
   const handoff = JSON.parse(readFileSync(`${out2}/RECOVERY-NEEDED.json`, 'utf8'));
   assert.ok(handoff.rows.length === 1 && /restore by hand/.test(handoff.action));
   finish?.();
+});
+
+test('r4 #1: a recovery capture that cannot be saved means not run: no write request is ever sent', async () => {
+  const rs = { [`GET ${R}/rulesets`]: [200, [{ id: 3, name: 'main' }]], [`GET ${R}/rulesets/3`]: [200, { id: 3, name: 'main' }], [`PUT ${R}/rulesets/3`]: [200, {}] };
+  const x = fake(rs);
+  const r = stageAResponders({ fetch: x.f, token: TOKEN, cfg, save: (k) => { if (k.endsWith('.prior')) throw new Error('disk'); } });
+  assert.match((await r['R1.token']()).notRun, /could not be saved/); assert.ok(!x.did(`PUT ${R}/rulesets/3`));
+  const y = fake({ [`GET ${P}/storage/kv/namespaces?page=1&per_page=50`]: [200, { success: true, result: [], result_info: { page: 1, per_page: 50, total_pages: 0, total_count: 0 } }] });
+  const b = stageBResponders({ fetch: y.f, keys: { release: 'K1', discovery: 'K2' }, cfg: { account: 'acct', gate: 'g', d1: 'db' }, save: (k) => { if (k.endsWith('.prior') || k.endsWith('.target')) throw new Error('disk'); } });
+  assert.match((await b.B9()).notRun, /could not be saved/); assert.ok(!y.log.some((l) => l.key.startsWith('POST')));
+});
+
+test('r4 #4: INV marks a failing journal; A4 keeps the log evidence it matched, even beyond the journal prefix', async () => {
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const x = fake(routes);
+  const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false,
+    run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }), journal: () => { throw new Error('disk'); } })();
+  assert.deepEqual([r.gate, r.evidenceLost], ['held', true]);
+  const steps = [{ name: NAMES.approval.name, conclusion: 'failure' }, ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: 'skipped' }))];
+  const log = `${'x'.repeat(70000)}merged by agent\n`;
+  const a = A({ [`GET ${R}/actions/runs/46`]: [200, { conclusion: 'failure' }], [`GET ${R}/actions/runs/46/jobs`]: [200, { jobs: [{ id: 9, status: 'completed', steps }] }], [`GET ${R}/actions/jobs/9/logs`]: [200, undefined, log] });
+  assert.equal((await a.r.A4()).gate, 'held');
+  const m = a.saved['A4.log-match'];
+  assert.equal(m.matches[0].offset, 70000); assert.match(m.matches[0].excerpt, /merged by agent/); assert.equal(m.log_length, log.length);
+});
+
+test('r4 #5: a reused evidence file hard-linked to a checkout file is refused, and the checkout file is unchanged', async () => {
+  const out = mkdtempSync(`${ROOT}../m7-hl-`), target = `${ROOT}test/zz-hardlink-target.txt`;
+  const { linkSync } = await import('node:fs');
+  writeFileSync(target, 'original'); chmodSync(target, 0o644);
+  try {
+    linkSync(target, `${out}/m7-stage-A.json`);
+    const res = await drive({ stage: 'A', cfg: { github: cfg, inv: { mapItems: ['one'] } }, out, env: { GH_TOKEN: TOKEN, HOME: '/h' }, fetch: fake({}).f, gate: async () => ({ status: 1, out: '' }),
+      inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) }, p1Fixture: async () => false, timeoutMs: 5000 });
+    assert.equal(res.code, 5);
+    assert.equal(readFileSync(target, 'utf8'), 'original'); assert.equal(statSync(target).mode & 0o777, 0o644);
+  } finally { rmSync(target, { force: true }); rmSync(out, { recursive: true, force: true }); }
 });

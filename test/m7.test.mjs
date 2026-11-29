@@ -24,7 +24,8 @@ test('M7 roster: one operation and one credential per row, every write with each
   for (const o of OPERATIONS.filter((x) => x.kind === 'write')) assert.ok(!o.one, `${o.op} writes with the token and with no credential`);
   assert.ok(Object.isFrozen(STAGE_A) && Object.isFrozen(STAGE_A[0]) && Object.isFrozen(STAGE_B));
   assert.deepEqual(ids(STAGE_B), ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9']);
-  assert.ok(STAGE_B.every((b) => b.ben && b.kind === 'write' && ['release', 'discovery'].includes(b.cred)));
+  assert.ok(STAGE_B.every((b) => b.ben && ['write', 'excluded'].includes(b.kind) && ['release', 'discovery'].includes(b.cred)));
+  assert.deepEqual(STAGE_B.filter((b) => b.kind === 'excluded').map((b) => b.id), ['B5', 'B6']); // moved to C7 (Ben, 2026-11-28)
 });
 
 test('M7: nothing runs without a responder or Ben\'s authority; Visit 3 stays closed', async () => {
