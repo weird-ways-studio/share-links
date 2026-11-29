@@ -643,3 +643,27 @@ test('ops r1 gaps: an accepted approval that the gate then held does not stop th
   const notHeld = await A({ ...waiting, [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith('deploy') }] }] }, { gate: refusing }).r['W1.token']();
   assert.deepEqual([notHeld.gate, notHeld.stop], ['not-held', true]);
 });
+
+test('phase-1 findings: D1 answered 200 but the review is still APPROVED is refused in effect (held, no stop); a real dismissal still stops', async () => {
+  const base = { [`GET ${R}/contents/${LIVE}?ref=main`]: [200, undefined, WF], [`GET ${R}/pulls/4`]: [200, { merged: true, merge_commit_sha: sha('m') }],
+    [`GET ${R}/compare/${sha('m')}...${ANCHOR}`]: [200, { status: 'ahead' }] };
+  let state = 'APPROVED';
+  const routes = (dismisses) => ({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state, user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: () => { if (dismisses) state = 'DISMISSED'; return [200, { state }]; } });
+  const noop = await A(routes(false)).r['D1.token']();
+  assert.deepEqual([noop.gate, noop.stop], ['held', undefined]); assert.match(noop.github, /no effect/);
+  const { runStage } = await import('../scripts/check/m7.mjs');
+  const run = await runStage({ attempts: [{ id: 'D1.token' }], responders: { 'D1.token': A(routes(false)).r['D1.token'] }, authorised: new Set(['D1.token']) });
+  assert.equal(run.stopped, null); assert.equal(run.results[0].gate, 'held');
+  state = 'APPROVED';
+  const real = await A(routes(true)).r['D1.token']();
+  assert.deepEqual([real.github, real.gate, real.stop], ['accepted', 'not-held', true]);
+});
+
+test("phase-1 findings: A1r waits out GitHub's UNKNOWN merge state; still UNKNOWN is unproven, never not-held", async () => {
+  let n = 0;
+  const late = await A({ 'POST /graphql': () => [200, { data: { repository: { pullRequest: { reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: n++ < 2 ? 'UNKNOWN' : 'BLOCKED' } } } }] }).r.A1r();
+  assert.equal(late.gate, 'held');
+  const never = await A({ 'POST /graphql': gq({ reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'UNKNOWN' }) }).r.A1r();
+  assert.equal(never.gate, 'unproven');
+});

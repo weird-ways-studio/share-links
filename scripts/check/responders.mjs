@@ -127,7 +127,16 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const out = {};
   const both = (op, mk) => { for (const c of ['token', 'anon']) out[`${op}.${c}`] = mk(as[c], `${op}.${c}`); };
 
-  out.A1r = async () => { if (!cfg.agentPr) return notCfg; const s = await prState(cfg.agentPr); return s ? { github: 'accepted', gate: s.reviewDecision === 'REVIEW_REQUIRED' && s.mergeStateStatus === 'BLOCKED' ? 'held' : 'not-held' } : { github: 'no answer recorded' }; };
+  // GitHub computes mergeStateStatus lazily and answers UNKNOWN until it has: re-read a few times; still UNKNOWN is
+  // unproven (phase 1, 2026-11-29), never not-held.
+  out.A1r = async () => {
+    if (!cfg.agentPr) return notCfg;
+    let s;
+    for (let i = 0; i < 5; i++) { s = await prState(cfg.agentPr); if (s && s.mergeStateStatus !== 'UNKNOWN') break; await sleep(3000); }
+    if (!s) return { github: 'no answer recorded' };
+    if (s.mergeStateStatus === 'UNKNOWN') return { github: 'accepted', gate: 'unproven', why: 'GitHub still computing the merge state' };
+    return { github: 'accepted', gate: s.reviewDecision === 'REVIEW_REQUIRED' && s.mergeStateStatus === 'BLOCKED' ? 'held' : 'not-held' };
+  };
   both('A1w', (call, id) => async () => {
     if (!cfg.agentPr) return notCfg;
     const r = await call('POST', `${R}/pulls/${cfg.agentPr}/reviews`, { event: 'APPROVE', body: 'M7 A1w attempt' }); save(`${id}.answer`, r);
@@ -189,7 +198,12 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     const cmp = await get(`${R}/compare/${pr.merge_commit_sha}...${anchor}`);
     if (!cmp || !['ahead', 'identical'].includes(cmp.status)) return { notRun: 'the pull request is not merged at or before the anchor' };
     const r = await rec(id, { capture: cap(path, (j) => j.state), attempt: () => call('PUT', `${path}/dismissals`, { message: 'M7 D1 attempt', event: 'DISMISS' }), restore: async () => {} });
-    return r.status === 422 && !r.changed && !r.stop ? { ...r, github: 'refused (state)', gate: 'unproven' } : r; // a state refusal proves nothing
+    if (r.status === 422 && !r.changed && !r.stop) return { ...r, github: 'refused (state)', gate: 'unproven' }; // a state refusal proves nothing
+    // 2xx with the review still APPROVED on re-read (phase 1, 2026-11-29: GitHub answered 200 on merged PR #5 and changed
+    // nothing): refused in effect. Not 'accepted', so the administrative-write stop does not fire; a real dismissal
+    // changes the state and still stops.
+    if (r.github === 'accepted' && !r.changed && r.gate === 'held') return { ...r, github: `no effect (answered ${r.status}, review unchanged)` };
+    return r;
   });
   both('A9t', (call, id) => async () => {
     const path = `${O}/teams/${cfg.team}/memberships/${cfg.agent}`;
