@@ -19,14 +19,17 @@ export function writeLedger({ state, lock, now, sleep }) {
       const t = now(), day = new Date(t).toISOString().slice(0, 10);
       const l = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { day, count: 0, last: {} };
       if (l.day !== day) Object.assign(l, { day, count: 0 });
+      // A send left unfinished means its publisher died mid-request (the lock is free only once it is gone): its write
+      // may have landed up to now, so that key's spacing restarts from now.
+      if (l.inflight) { l.last[l.inflight] = Math.max(l.last[l.inflight] ?? 0, t); delete l.inflight; }
       if (l.count + 1 > DAILY) throw new BudgetError(`the daily write budget (${DAILY}) is used up for ${day} UTC`);
       const at = (l.last[key] ?? -Infinity) + SPACING;
       if (at > t) await sleep(at - t);
       const put = () => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(l)); fs.renameSync(`${file}.tmp`, file); };
-      l.count += 1; l.last[key] = now();
+      l.count += 1; l.last[key] = now(); l.inflight = key;
       for (const [k, v] of Object.entries(l.last)) if (v < now() - 86_400_000) delete l.last[k];
       put(); // counted before sending
-      try { return await send(); } finally { l.last[key] = now(); put(); } // spacing runs from the end of the request
+      try { return await send(); } finally { l.last[key] = now(); delete l.inflight; put(); } // spacing from the request's end
     } finally { await release(); }
   };
 }

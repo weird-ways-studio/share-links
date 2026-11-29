@@ -297,6 +297,24 @@ test('a transport failure on reconcile\'s first read keeps the transaction point
   assert.equal((await w.reconcile('hello')).result, 'completed');
 });
 
+test('a publisher killed mid-send: the next write to that key waits 1 s from when the dead send is found', async () => {
+  const ledgerUrl = new URL('../scripts/publish/ledger.mjs', import.meta.url).href, kvUrl = new URL('../scripts/publish/kv.mjs', import.meta.url).href;
+  fs.mkdirSync(state, { recursive: true });
+  const child = spawn('node', ['--input-type=module', '-e', `import { writeLedger } from ${JSON.stringify(ledgerUrl)}; import { lock } from ${JSON.stringify(kvUrl)};
+    import { spawn } from 'node:child_process';
+    const r = writeLedger({ state: ${JSON.stringify(state)}, lock: (f) => lock(f, spawn), now: Date.now, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)) });
+    await r('blob/k', async () => { console.log('dispatched'); await new Promise(() => {}); });`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((ok) => child.stdout.once('data', ok));
+  const backdated = JSON.parse(fs.readFileSync(path.join(state, 'writes.json'), 'utf8'));
+  backdated.last['blob/k'] -= 10_000; fs.writeFileSync(path.join(state, 'writes.json'), JSON.stringify(backdated)); // as if reserved long ago
+  child.kill('SIGKILL'); await new Promise((ok) => child.once('exit', ok));
+  const real = writeLedger({ state, lock: lk, now: Date.now, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)) });
+  const t0 = Date.now(); let at;
+  await real('blob/k', async () => { at = Date.now(); });
+  assert.ok(at - t0 >= 900, `dispatched ${at - t0} ms after finding the dead send`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'writes.json'), 'utf8')).inflight, undefined);
+});
+
 test('read-back keeps reading until the full 60 s deadline: a value visible at 40 s is accepted', async () => {
   const r1 = release('1', files(1)), t0 = clock;
   kv.stale = (key) => (key.startsWith('blob/') && clock - t0 < 40_000 ? null : undefined);
@@ -317,6 +335,8 @@ test('parseable but damaged records refuse', async () => {
     { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: [] } } },
     { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: {} } } },
     { ...good, committed: { ...good.committed, current: { ...good.committed.current, commit: 'not-a-commit' } } },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, commit: [good.committed.current.commit] } } },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: { ...good.committed.current.files, 'a.js': { sha256: [good.committed.current.files['a.js'].sha256], size: 2 } } } } },
     { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: { '../x.js': good.committed.current.files['a.js'] } } } },
   ];
   for (const b of bad) {

@@ -14,9 +14,10 @@ const same = (a, b) => (a === null || b === null ? a === b : Buffer.from(a).equa
 const pointerBytes = (current, previous, seq) => JSON.stringify({ current, previous, seq });
 const manifestOf = (s) => canonicalManifest(s.version, s.created, s.files);
 const isInt = (n) => Number.isSafeInteger(n) && n >= 0, isStr = (x) => typeof x === 'string' && x.length > 0;
-const validSnap = (s) => s && isStr(s.version) && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s.commit) && isInt(s.created)
+const isHex = (x, ...lens) => typeof x === 'string' && /^[0-9a-f]+$/.test(x) && lens.includes(x.length); // no coercion
+const validSnap = (s) => s && isStr(s.version) && isHex(s.commit, 40, 64) && isInt(s.created)
   && s.files && typeof s.files === 'object' && Object.keys(s.files).length > 0 // an array's keys fail badPath below
-  && Object.entries(s.files).every(([p, f]) => !badPath(p) && /^[0-9a-f]{64}$/.test(f?.sha256) && isInt(f?.size));
+  && Object.entries(s.files).every(([p, f]) => !badPath(p) && isHex(f?.sha256, 64) && isInt(f?.size));
 function validState(t) { // a trusted state: its pointer bytes agree with its two snapshots
   if (!t || !isStr(t.pointer) || !validSnap(t.current) || !(t.previous === null || validSnap(t.previous))) return false;
   try { const p = JSON.parse(t.pointer); return t.pointer === pointerBytes(t.current.version, t.previous?.version ?? null, p.seq) && isInt(p.seq) && p.seq > 0; } catch { return false; }
