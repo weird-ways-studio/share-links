@@ -44,11 +44,12 @@ function api(chain, o = {}) {
     status: chain.length ? 'ahead' : 'identical', total_commits: o.total ?? chain.length,
     commits: chain.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) };
   for (const m of chain) {
-    byPath[`/repos/${REPO}/commits/${m.sha}/pulls`] = m.pulls ?? [m.pr];
+    byPath[`/repos/${REPO}/commits/${m.sha}/pulls?per_page=100`] = m.pulls ?? [m.pr];
+    byPath[`/repos/${REPO}/commits/${m.sha}/pulls`] = m.pulls ?? [m.pr]; // the stored (live) workflow's older request
     byPath[`/repos/${REPO}/pulls/${m.pr.number}`] = m.pr;
     byPath[`/repos/${REPO}/pulls/${m.pr.number}/reviews?per_page=100`] = m.reviews;
     byPath[`/repos/${REPO}/compare/${m.parents[0]}...${m.sha}`] = { files: m.files };
-    byPath[`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${m.sha}`] = { sha: REVIEWED };
+    byPath[`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${m.sha}`] = { type: 'file', sha: REVIEWED };
   }
   Object.assign(byPath, o.override || {});
   const seen = [];
@@ -145,6 +146,17 @@ const REFUSALS = {
     return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { sha: 'not-a-sha' } } }]; },
   'a review in an unknown state': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'WEIRD', commit_id: id(103) }] }), m2]],
   'a review whose commit id is not a hash': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED', commit_id: 'x' }] }), m2]],
+  // Codex full review r2: exact whole-string hash checks (no trailing newline), status and file type checked in jq,
+  // association records fully validated, and a saturated page of associated pull requests refused.
+  'a parent hash with a trailing newline': () => { const x = m3(); return [[x, m2], { compare: { status: 'ahead', total_commits: 2,
+    commits: [{ sha: x.sha, parents: [{ sha: x.parents[0] }, { sha: `${x.parents[1]}\n` }] }, { sha: m2.sha, parents: m2.parents.map((sha) => ({ sha })) }] } }]; },
+  'a reviewed-copy id with a trailing newline': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { type: 'file', sha: `${REVIEWED}\n` } } }]; },
+  'a review commit id with a trailing newline': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED', commit_id: `${id(103)}\n` }] }), m2]],
+  'a comparison status with a trailing newline': () => [[m3(), m2], { compare: { status: 'ahead\n', total_commits: 2, commits: [m3(), m2].map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) } }],
+  'an associated pull request without a merge commit field': () => { const x = m3(); return [[{ ...x, pulls: [{ number: 99 }, x.pr] }, m2]]; },
+  'an associated pull request with a malformed merge commit': () => { const x = m3(); return [[{ ...x, pulls: [{ number: 99, merge_commit_sha: 'not-a-sha' }, x.pr] }, m2]]; },
+  'a full page of associated pull requests (may be truncated)': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, ...Array.from({ length: 99 }, (_, i) => ({ number: 200 + i, merge_commit_sha: null }))] }, m2]]; },
+  'the reviewed copy is not a file': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { type: 'dir', sha: REVIEWED } } }]; },
   'a review with no commit id': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED' }] }), m2]],
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
