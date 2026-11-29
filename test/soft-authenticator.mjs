@@ -20,8 +20,21 @@ export async function softPasskey(id = b64url(crypto.getRandomValues(new Uint8Ar
   const cose = cat(Uint8Array.of(0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20), raw.slice(1, 33),
     Uint8Array.of(0x22, 0x58, 0x20), raw.slice(33));
   let counter = 0;
+  const bytesHead = (n) => (n < 24 ? Uint8Array.of(0x40 + n) : n < 256 ? Uint8Array.of(0x58, n) : Uint8Array.of(0x59, n >> 8, n & 255));
+  const credId = new Uint8Array(Buffer.from(id, 'base64url'));
   return {
     id, cose,
+    // A 'none' attestation registration response, as a browser returns it.
+    async register({ challenge, origin, rpId, uv = true, type = 'webauthn.create' }) {
+      const authData = cat(await sha256(enc.encode(rpId)), Uint8Array.of(0x41 | (uv ? 0x04 : 0)), Uint8Array.of(0, 0, 0, 0),
+        new Uint8Array(16), Uint8Array.of(credId.length >> 8, credId.length & 255), credId, cose);
+      const attObj = cat(Uint8Array.of(0xa3, 0x63), enc.encode('fmt'), Uint8Array.of(0x64), enc.encode('none'),
+        Uint8Array.of(0x67), enc.encode('attStmt'), Uint8Array.of(0xa0), Uint8Array.of(0x68), enc.encode('authData'),
+        bytesHead(authData.length), authData);
+      const clientData = enc.encode(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+      return { id, rawId: id, type: 'public-key', clientExtensionResults: {}, authenticatorAttachment: 'platform',
+        response: { clientDataJSON: b64url(clientData), attestationObject: b64url(attObj), transports: ['internal'] } };
+    },
     async assert({ challenge, origin, rpId, uv = true, type = 'webauthn.get' }) {
       const authData = cat(await sha256(enc.encode(rpId)), Uint8Array.of(0x01 | (uv ? 0x04 : 0)),
         Uint8Array.of(0, 0, 0, ++counter));

@@ -3,9 +3,11 @@
 // action. Bindings and variables (names only; values come from deploy-time configuration, never this repo):
 //   LABELS (D1, schema/labels.sql)  REGISTRY (D1, schema/registry.sql; later parts)
 //   ACCESS_TEAM_DOMAIN  ACCESS_AUD  OWNER_EMAIL  DASHBOARD_ORIGIN (relying-party id and expected origin)
-// Part C4a ships no owner actions: later parts register theirs in ACTIONS. Pages are part C4e.
+//   ENROLL_CODE (secret, set only by Ben in the Cloudflare dashboard; card C4b)
+// Part C4a ships no owner actions: later parts register theirs in ACTIONS. C4b adds enrollment. Pages are C4e.
 import { accessOf } from './dash-access.mjs';
 import { createActionChallenge, authorizeAction } from './dash-passkeys.mjs';
+import { startEnrollment, registrationChallenge, completeEnrollment } from './dash-enroll.mjs';
 
 export const ACTIONS = {};
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; " +
@@ -44,6 +46,18 @@ export function createDashboard({ actions = ACTIONS, keys, now = () => Date.now(
     if (pathname === '/api/act') {
       const r = await authorizeAction(env.LABELS, actions,
         { ...ctx, challengeId: body.challengeId, response: body.response });
+      return json(r.ok ? 200 : 403, r);
+    }
+    if (pathname === '/api/enroll/start') {
+      const r = await startEnrollment(env.LABELS, { ...ctx, mode: body.mode });
+      return json(r.ok ? 200 : 400, r);
+    }
+    if (pathname === '/api/enroll/challenge') {
+      const r = await registrationChallenge(env.LABELS, { ...ctx, requestId: body.requestId, enrollCode: env.ENROLL_CODE });
+      return json(r.ok ? 200 : 403, r);
+    }
+    if (pathname === '/api/enroll/complete') {
+      const r = await completeEnrollment(env.LABELS, { ...ctx, requestId: body.requestId, response: body.response });
       return json(r.ok ? 200 : 403, r);
     }
     return text(404, 'Not found.');

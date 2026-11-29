@@ -24,3 +24,18 @@ CREATE TABLE action_challenges (
   claim TEXT, -- the single-use claim of the batch that consumed it
   committed_at INTEGER
 );
+-- Part C4b: enrollment requests (plan 2.4 ceremony; P1). The request id is the one-time code Ben sets as the
+-- dashboard Worker's ENROLL_CODE secret. Mode is fixed when the request is made. The registration challenge lives on
+-- the request row, so a request has at most one live challenge. One waiting request at a time.
+CREATE TABLE enroll_requests (
+  id TEXT PRIMARY KEY CHECK (length(id) = 32),
+  mode TEXT NOT NULL CHECK (mode IN ('add', 'recover')),
+  sub TEXT NOT NULL,
+  iat INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'used', 'void')),
+  expires_at INTEGER NOT NULL,
+  challenge TEXT,
+  challenge_expires INTEGER,
+  claim TEXT
+);
+CREATE UNIQUE INDEX one_waiting_request ON enroll_requests (state) WHERE state = 'waiting';
