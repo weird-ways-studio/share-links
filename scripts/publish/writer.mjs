@@ -12,12 +12,22 @@ const sha = (b) => createHash('sha256').update(b).digest('hex');
 const same = (a, b) => (a === null || b === null ? a === b : Buffer.from(a).equals(Buffer.from(b)));
 const pointerBytes = (current, previous, seq) => JSON.stringify({ current, previous, seq });
 const manifestOf = (s) => canonicalManifest(s.version, s.created, s.files);
+const isInt = (n) => Number.isSafeInteger(n) && n >= 0, isStr = (x) => typeof x === 'string' && x.length > 0;
+const validSnap = (s) => s && isStr(s.version) && isStr(s.commit) && isInt(s.created) && s.files && typeof s.files === 'object'
+  && Object.values(s.files).every((f) => /^[0-9a-f]{64}$/.test(f?.sha256) && isInt(f?.size));
+function validState(t) { // a trusted state: its pointer bytes agree with its two snapshots
+  if (!t || !isStr(t.pointer) || !validSnap(t.current) || !(t.previous === null || validSnap(t.previous))) return false;
+  try { const p = JSON.parse(t.pointer); return t.pointer === pointerBytes(t.current.version, t.previous?.version ?? null, p.seq) && isInt(p.seq) && p.seq > 0; } catch { return false; }
+}
+const validRecord = (r, app) => r?.app === app && (r.committed === null || validState(r.committed)) && (r.prior === null || validState(r.prior))
+  && (r.completed === null || isInt(r.completed)) && (r.pending === null || (validState(r.pending?.state) && isInt(r.pending.started)
+  && (r.pending.preimage === null || r.pending.preimage === r.committed?.pointer)));
 
 export function createWriter({ state, kv, reserve, lock, now, sleep }) {
   const recFile = (app) => path.join(state, 'record', `${app}.json`);
   const load = (app) => {
     if (!fs.existsSync(recFile(app))) return null;
-    try { const r = JSON.parse(fs.readFileSync(recFile(app), 'utf8')); if (r.app === app && 'committed' in r && 'pending' in r) return r; } catch { /* below */ }
+    try { const r = JSON.parse(fs.readFileSync(recFile(app), 'utf8')); if (validRecord(r, app)) return r; } catch { /* below */ }
     throw new Refused('the publisher record is damaged; recovery is C6b (--recover)');
   };
   const save = (rec) => {
@@ -32,17 +42,23 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
       const v = await kv.get(key);
       if (same(v, want)) return true;
       if (v !== null && !stale.some((s) => same(v, s))) throw new Refused(`${key} holds bytes this publisher never wrote: possible tamper (urgent)`);
-      if (now() - t0 + wait > DEADLINE) return false;
-      await sleep(wait);
+      const left = DEADLINE - (now() - t0);
+      if (left <= 0) return false;
+      await sleep(Math.min(wait, left)); // the last read happens at the deadline
     }
   }
-  async function write(key, bytes) { await reserve(key); await kv.put(key, bytes); }
+  // PER_RUN is enforced before any write: publish's preflight counts its blobs, manifest, pointer and reconcile's one
+  // possible re-PUT; rollback and reconcile write at most two pointers.
+  const send = (key, fn) => reserve(key, fn);
+  const write = (key, bytes) => send(key, () => kv.put(key, bytes));
   const ptrKey = (app) => `app/${app}/pointer`;
 
   async function finish(rec) {
     Object.assign(rec, { prior: rec.committed, committed: rec.pending.state, pending: null, completed: now() });
-    save(rec); prune(rec);
-    return { result: 'completed', version: rec.committed.current.version, seq: JSON.parse(rec.committed.pointer).seq };
+    save(rec);
+    const done = { result: 'completed', version: rec.committed.current.version, seq: JSON.parse(rec.committed.pointer).seq };
+    try { prune(rec); } catch (e) { done.reason = `retention failed (the release is complete): ${e.message}`; }
+    return done;
   }
   async function reconcile(rec) {
     const key = ptrKey(rec.app), p = rec.pending;
@@ -54,17 +70,25 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
     const v = await kv.get(key);
     if (same(v, p.state.pointer)) return finish(rec);
     if (!same(v, p.preimage)) throw new Refused(v === null ? 'the stored pointer is absent: store reset (C6b --republish)' : 'another writer changed the pointer (urgent)');
-    await write(key, p.state.pointer); // the one re-PUT of identical pending bytes this run
-    return (await readBack(key, p.state.pointer, [p.preimage].filter(Boolean))) ? finish(rec) : { result: 'pointer-uncertain' };
+    try {
+      await write(key, p.state.pointer); // the one re-PUT of identical pending bytes this run
+      if (await readBack(key, p.state.pointer, [p.preimage].filter(Boolean))) return finish(rec);
+    } catch (e) { if (e instanceof Refused) throw e; return { result: 'pointer-uncertain', reason: e.message }; }
+    return { result: 'pointer-uncertain' };
   }
   async function transaction(rec, next) {
-    await reserve(ptrKey(rec.app)); // charged before pending exists, so a refused reservation leaves no transaction
-    rec.pending = { state: next, preimage: rec.committed?.pointer ?? null, started: now() };
-    save(rec);
-    try {
-      await kv.put(ptrKey(rec.app), next.pointer);
+    let sent = false;
+    try { // reserved first: a refused reservation leaves no transaction; pending is saved before the PUT
+      await send(ptrKey(rec.app), async () => {
+        rec.pending = { state: next, preimage: rec.committed?.pointer ?? null, started: now() };
+        save(rec); sent = true;
+        await kv.put(ptrKey(rec.app), next.pointer);
+      });
       if (await readBack(ptrKey(rec.app), next.pointer, [rec.pending.preimage].filter(Boolean))) return finish(rec);
-    } catch (e) { if (e instanceof Refused) throw e; }
+    } catch (e) {
+      if (!sent || (e instanceof Refused && /tamper/.test(e.message))) throw e; // nothing sent, or a foreign value seen
+      return { result: 'pointer-uncertain', reason: e.message };
+    }
     return { result: 'pointer-uncertain' };
   }
   function prune(rec) { // keep current, previous, the prior state's versions and the last KEEP releases; never KV
@@ -89,7 +113,7 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
     const rec = load(app);
     if (!rec) throw new Refused(`no record for ${app}: run init first`);
     const r = await reconcile(rec); // an unfinished transaction is finished (or reported) before anything new
-    return r && r.result !== 'completed' ? r : fn(rec);
+    return r && r.result !== 'completed' ? r : fn(rec, r);
   }
   async function complete(app, s) { // a release already in KV must read back equal to its frozen, trusted bytes
     for (const [p, f] of Object.entries(s.files)) {
@@ -99,16 +123,18 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
     return readBack(`app/${app}/v/${s.version}`, Buffer.from(manifestOf(s)));
   }
   return {
+    reconcile: (app) => locked(app, () => withRecord(app, async (rec, r) => r ?? { result: 'completed', reason: 'nothing pending' })),
     init: (app) => locked(app, async () => {
       if (load(app)) throw new Refused('a record already exists');
       if (await kv.get(ptrKey(app)) !== null) throw new Refused('a pointer exists but no record: never rebuilt from KV (C6b --recover)');
       save({ app, committed: null, prior: null, pending: null, completed: null });
       return { result: 'completed', version: null };
     }),
-    publish: (rel) => locked(rel.app, () => withRecord(rel.app, async (rec) => {
-      if (rec.committed?.current.version === rel.version) return { result: 'completed', version: rel.version, reason: 'already current' };
+    publish: (rel) => locked(rel.app, () => {
       const blobs = new Map(Object.entries(rel.files).map(([p, f]) => [f.sha256, p]));
-      if (blobs.size + 2 > PER_RUN) throw new Refused(`${blobs.size + 2} writes needed, at most ${PER_RUN} a run`);
+      if (blobs.size + 3 > PER_RUN) throw new Refused(`up to ${blobs.size + 3} writes needed, at most ${PER_RUN} a run`); // before any write
+      return withRecord(rel.app, async (rec) => {
+      if (rec.committed?.current.version === rel.version) return { result: 'completed', version: rel.version, reason: 'already current' };
       const uploads = [...blobs].map(([h, p]) => [`blob/${h}`, fs.readFileSync(path.join(rel.dir, p))]);
       uploads.push([`app/${rel.app}/v/${rel.version}`, Buffer.from(rel.manifest)]);
       for (const [key, bytes] of uploads) {
@@ -121,7 +147,8 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
       const snap = { version: rel.version, files: rel.files, commit: rel.commit, created: rel.created };
       const prev = rec.committed?.current ?? null;
       return transaction(rec, { pointer: pointerBytes(rel.version, prev?.version ?? null, seq), current: snap, previous: prev });
-    })),
+      });
+    }),
     rollback: (app) => locked(app, () => withRecord(app, async (rec) => {
       const prev = rec.committed?.previous;
       if (!prev) throw new Refused('no previous release to roll back to');

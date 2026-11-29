@@ -255,14 +255,15 @@ test('retention: the frozen store keeps current, previous, the prior state and t
 test('the write ledger: reserved before sending, shared across apps under its lock, daily budget, UTC rollover, per-key spacing', async () => {
   const reserve = writeLedger(ledgerOpts), file = path.join(state, 'writes.json');
   fs.writeFileSync(file, JSON.stringify({ day: new Date(clock).toISOString().slice(0, 10), count: DAILY - 1, last: {} }));
-  const both = await Promise.allSettled([reserve('blob/a'), reserve('blob/b')]); // two publishers racing at the limit
+  const nop = async () => {};
+  const both = await Promise.allSettled([reserve('blob/a', nop), reserve('blob/b', nop)]); // two publishers racing at the limit
   assert.deepEqual(both.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
   assert.ok(both.find((x) => x.status === 'rejected').reason instanceof BudgetError);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).count, DAILY);
   clock = Date.UTC(2027, 0, 11, 0, 0, 1); // next UTC day
-  await reserve('blob/c');
+  await reserve('blob/c', nop);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).count, 1);
-  sleeps = []; await reserve('blob/c');
+  sleeps = []; await reserve('blob/c', nop);
   assert.ok(sleeps.reduce((a, b) => a + b, 0) >= 1000, 'same key spaced at least 1 s');
   // a publish whose PUT is lost still counted its reservation
   const c0 = JSON.parse(fs.readFileSync(file, 'utf8')).count;
@@ -270,6 +271,80 @@ test('the write ledger: reserved before sending, shared across apps under its lo
   await w.publish(release('1', files(1)));
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).count, c0 + 1);
   assert.equal(new Set(Object.keys(createWriter({ state, kv, reserve, lock: lk, now, sleep }))).has('delete'), false);
+});
+
+test('two publishers writing the same key: dispatches never overlap and are at least 1 s apart, even when one is slow', async () => {
+  const reserve = writeLedger(ledgerOpts), sent = [];
+  const slow = async () => { sent.push(['start', now()]); await sleep(5000); sent.push(['end', now()]); };
+  const fast = async () => { sent.push(['start', now()]); sent.push(['end', now()]); };
+  await Promise.all([reserve('blob/shared', slow), reserve('blob/shared', fast), reserve('blob/shared', fast)]);
+  const starts = sent.filter(([k]) => k === 'start').map(([, t]) => t);
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 1000, `dispatch ${i} only ${starts[i] - starts[i - 1]} ms after the last`);
+  for (let i = 1; i < sent.length; i += 2) assert.equal(sent[i][0], 'end', 'a dispatch started before the previous one ended');
+});
+
+test('read-back keeps reading until the full 60 s deadline: a value visible at 40 s is accepted', async () => {
+  const r1 = release('1', files(1)), t0 = clock;
+  kv.stale = (key) => (key.startsWith('blob/') && clock - t0 < 40_000 ? null : undefined);
+  assert.equal((await w.publish(r1)).result, 'completed');
+  assert.ok(clock - t0 >= 40_000);
+});
+
+test('parseable but damaged records refuse', async () => {
+  const f = path.join(state, 'record/hello.json');
+  await w.publish(release('1', files(1)));
+  const good = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const bad = [
+    { app: 'hello', committed: null, pending: null },
+    { ...good, committed: { ...good.committed, pointer: '{"current":"9","previous":null,"seq":1}' } },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: { 'a.js': { sha256: 'x', size: 1 } } } } },
+    { ...good, pending: { state: good.committed, preimage: 'nope', started: 1 } },
+    { ...good, completed: 'soon' },
+  ];
+  for (const b of bad) {
+    fs.writeFileSync(f, JSON.stringify(b));
+    assert.match((await w.reconcile('hello')).reason, /record is damaged/, JSON.stringify(b).slice(0, 80));
+  }
+  fs.writeFileSync(f, JSON.stringify(good));
+  assert.deepEqual(await w.reconcile('hello'), { result: 'completed', reason: 'nothing pending' });
+});
+
+test('reconcile needs only the app: an interrupted transaction finishes without the release inputs', async () => {
+  await w.publish(release('1', files(1)));
+  kv.after = (k) => { if (k === 'app/hello/pointer') throw new Error('lost'); };
+  assert.equal((await w.publish(release('2', files(2)))).result, 'pointer-uncertain');
+  kv.after = () => {};
+  fs.rmSync(path.join(state, 'frozen'), { recursive: true }); // even with the source gone
+  const r = await w.reconcile('hello');
+  assert.equal(r.result, 'completed'); assert.equal(r.version, '2'); assert.equal(rec().committed.current.version, '2'); assert.equal(rec().pending, null);
+});
+
+test('the write cap covers the whole invocation: an oversized release is refused before reconcile writes anything', async () => {
+  await w.publish(release('1', files(1)));
+  kv.before = (k) => { if (k === 'app/hello/pointer') throw new Error('503'); };
+  assert.equal((await w.publish(release('2', files(2)))).result, 'pointer-uncertain');
+  kv.before = () => {}; kv.puts = [];
+  const big = Object.fromEntries(Array.from({ length: 198 }, (_, i) => [`f${i}.txt`, `x${i}`]));
+  const r = await w.publish(release('3', { 'index.html': 'i', ...big }));
+  assert.equal(r.result, 'refused'); assert.match(r.reason, /at most 200 a run/);
+  assert.deepEqual(kv.puts, [], 'refused before any write, the pending re-PUT included');
+  assert.equal(rec().pending.state.current.version, '2');
+});
+
+test('terminal results follow the persisted state: a failed reconcile re-PUT is pointer-uncertain; a retention failure after commit is still completed', async () => {
+  await w.publish(release('1', files(1)));
+  kv.before = (k) => { if (k === 'app/hello/pointer') throw new Error('503'); };
+  assert.equal((await w.publish(release('2', files(2)))).result, 'pointer-uncertain');
+  const again = await w.reconcile('hello');
+  assert.equal(again.result, 'pointer-uncertain'); assert.ok(rec().pending);
+  kv.before = () => {};
+  for (let v = 3; v <= 6; v++) release(String(v), files(v));
+  fs.chmodSync(path.join(state, 'frozen/hello'), 0o500); // pruning release 3 will fail
+  let r;
+  try { r = await w.reconcile('hello'); } finally { fs.chmodSync(path.join(state, 'frozen/hello'), 0o700); }
+  assert.equal(r.result, 'completed'); assert.match(r.reason, /retention failed \(the release is complete\)/);
+  assert.equal(rec().pending, null); assert.equal(rec().committed.current.version, '2');
+  assert.ok(fs.existsSync(path.join(state, 'frozen/hello/3')), 'the prune really failed');
 });
 
 test('the KV wrapper: GET and PUT only, the key only in the header, every error redacted', async () => {
