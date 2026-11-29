@@ -19,6 +19,10 @@ export const PINNED = {
 };
 export const DEPLOY_SET = ['/package.json', '/package-lock.json', '/src/*.mjs', `/${LIVE}`, `/${STAGING}`];
 export const VARS = ['CF_ACCOUNT_ID', 'GATE_WORKER_NAME', 'DASHBOARD_WORKER_NAME'];
+// Identifiers reach the job only as environment SECRETS, which GitHub masks in the public run log (vars are printed in
+// the step header). Only the gate's public name stays a var. C7a adds its D1 ids here, read the same way.
+export const ID_SECRETS = ['CF_ACCOUNT_ID', 'DASHBOARD_WORKER_NAME'];
+export const PUBLIC_VARS = ['GATE_WORKER_NAME'];
 const NAMES = ['checkout', 'refuse', 'pins', 'node', 'install', 'approval', 'configs', 'tip', 'deploy'];
 // The approval gate (RCA 9eb56fd4, plan v5.1 section 12): its anchor and owner lines, and the lines that make it refuse.
 export const OWNER = 'owner=benculbert';
@@ -30,6 +34,12 @@ const GATE_LINES = [
   '  [ "$merger" = "$owner" ] || fail "$c (pull request $num) was merged by $merger, not $owner"',
   // Every review must have the expected shape: an odd entry ({}) refuses rather than being skipped (Codex, 2026-11-29).
   '  test "$(jq -r \'type == "array" and all(.[]; (.user.login | type) == "string" and (.state | type) == "string" and (.commit_id | type) == "string")\' <<<"$reviews")" = true || fail "pull request $num has a review of unexpected shape"',
+  // Every API container the gate reads must be the expected type (Codex on the live workflow, e0452e3, 2026-11-29).
+  "test \"$(jq -r 'type == \"object\" and (.status | type) == \"string\" and (.total_commits | type) == \"number\" and (.commits | type) == \"array\" and all(.commits[]; type == \"object\" and (.sha | type) == \"string\" and (.parents | type) == \"array\" and all(.parents[]; type == \"object\" and (.sha | type) == \"string\"))' <<<\"$chain\")\" = true || fail \"the comparison since the anchor has an unexpected shape\"",
+  "  test \"$(jq -r 'type == \"array\" and all(.[]; type == \"object\")' <<<\"$pulls\")\" = true || fail \"the pull requests of $c have an unexpected shape\"",
+  "  test \"$(jq -r 'type == \"object\" and (.merged_by | type) == \"object\" and (.user | type) == \"object\" and (.head | type) == \"object\" and (.base | type) == \"object\"' <<<\"$pr\")\" = true || fail \"pull request $num has an unexpected shape\"",
+  "    test \"$(jq -r 'type == \"object\" and (.files | type) == \"array\" and all(.files[]; type == \"object\")' <<<\"$cmp\")\" = true || fail \"the files of pull request $num have an unexpected shape\"",
+  "    test \"$(jq -r 'type == \"object\" and (.sha | type) == \"string\"' <<<\"$copy\")\" = true || fail \"the reviewed copy at $c has an unexpected shape\"",
 ];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
@@ -86,8 +96,9 @@ export function checkWorkflow(text) {
   if (node?.uses !== undefined || !nr.includes('/opt/hostedtoolcache/node/22.') || !nr.includes('older than 22.5') || !nr.includes('GITHUB_PATH')
     || /\b(curl|wget|http|npx|npm)\b/.test(nr)) p.push("step 4 must take Node 22 (at least 22.5) from the runner's tool cache, with no download");
   if (install?.run !== 'npm ci --ignore-scripts --no-audit --no-fund') p.push('step 5 must be npm ci --ignore-scripts');
-  if (!same(configs?.env, Object.fromEntries(VARS.map((v) => [v, `\${{ vars.${v} }}`]))) || !configs.run.includes('jq -n'))
-    p.push('step 7 must map exactly the three inert inputs from vars and write the configs with jq');
+  const wantEnv = Object.fromEntries(VARS.map((v) => [v, ID_SECRETS.includes(v) ? `\${{ secrets.${v} }}` : `\${{ vars.${v} }}`]));
+  if (!same(configs?.env, wantEnv) || !configs.run.includes('jq -n'))
+    p.push('step 7 must map exactly the three inert inputs (identifiers from masked secrets, the gate name from vars) and write the configs with jq');
   if (!same(approval?.env, { GH_TOKEN: '${{ github.token }}' }) || !has(approval, ...GATE_LINES)
     || approval.run.split('\n').filter((l) => ANCHOR.test(l)).length !== 1 || /\|\|\s*true|continue|set \+e/.test(approval.run.replace('read -r base head extra <<<"$parents" || true', '')))
     p.push('step 6 must be the approval gate (before the configs, so it runs without variables): one anchor, owner benculbert, the workflow token only, nothing made harmless');
@@ -98,9 +109,10 @@ export function checkWorkflow(text) {
     || !has(deploy, 'test -n "$CLOUDFLARE_API_TOKEN" || { echo "deploy token not set"; exit 1; }', 'for w in gate dashboard; do',
       '  npx --no-install wrangler deploy --config "deploy/out/$w.json" --tag "$GITHUB_SHA" --message "commit $GITHUB_SHA"', 'done'))
     p.push('step 9 must hold the token, refuse when it is empty, and deploy both Workers tagged with the SHA');
-  if ((text.match(/secrets\./g) || []).length !== 1) p.push('the secret must be named exactly once (step 9)');
+  if ((text.match(/secrets\.CLOUDFLARE_API_TOKEN/g) || []).length !== 1) p.push('the deploy key must be named exactly once (step 9)');
+  if ((text.match(/secrets\./g) || []).length !== 1 + ID_SECRETS.length) p.push('secrets may be read only as the deploy key (step 9) and the identifiers (step 7)');
   if ((text.match(/github\.token/g) || []).length !== 1 || /GITHUB_TOKEN|\bsecrets\[/.test(text)) p.push('the workflow token may be named once (step 6 env); no indexed secrets');
-  if ((text.match(/vars\./g) || []).length !== VARS.length) p.push('vars may be read only by step 7');
+  if ((text.match(/vars\./g) || []).length !== PUBLIC_VARS.length) p.push('vars may be read only by step 7, and only the gate name');
   const runs = steps.map((s) => s.run || '').join('\n');
   if (/(^|[\s;&|(])(node|sh|bash|source|\.)\s+(\.\/)?(scripts|src|test|deploy)\//m.test(runs) || /\bnpm (run|test|exec|start)\b/.test(runs))
     p.push('the job must run no repository code');

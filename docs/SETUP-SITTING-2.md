@@ -44,12 +44,13 @@ Your personal GitHub sign-in (your personal login). Repository `weird-ways-studi
    deploy keys"). Why: a deploy key here would be a second way to write the repository, and the agents' checker
    cannot read this list (GitHub refuses it with 403, so it reports "unreadable", never "empty"). If anything is
    listed, stop and tell the agent; add nothing.
-3. **Three variables.** Settings -> Environments -> `share-production` -> **Environment variables** -> **Add
-   environment variable**, three times:
-   - `CF_ACCOUNT_ID` -- paste the account id from step 1.
-   - `GATE_WORKER_NAME` and `DASHBOARD_WORKER_NAME` -- the two names in the agent's message (lowercase letters,
-     digits and `-`, starting with a letter, and different from each other).
-   Expected: three rows listed under Environment variables. If the run in step 6 stops with "... is not set or
+3. **Two secrets and one variable.** Settings -> Environments -> `share-production`:
+   - **Environment secrets** -> **Add environment secret**: `CF_ACCOUNT_ID` (paste the account id from step 1) and
+     `DASHBOARD_WORKER_NAME` (the dashboard name in the agent's message). Secrets are masked in the public run log;
+     variables are not.
+   - **Environment variables** -> **Add environment variable**: `GATE_WORKER_NAME` (the gate's public name, `play`).
+   Names: lowercase letters, digits and `-`, starting with a letter, and different from each other.
+   Expected: two secrets and one variable listed. If the run in step 6 stops with "... is not set or
    malformed", one of them has a typo; fix it and re-run.
 4. **Go to the saved key** (Place 3). Return trip: needed because the phone clipboard holds one value, and you copied the
    account id first.
