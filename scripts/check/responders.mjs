@@ -216,7 +216,7 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   });
   // Phase 1b (2026-11-29): the agents' token cannot READ some targets (403), so their prior state cannot be captured.
   // Then the row sends a probe that cannot change anything: an invalid body GitHub must reject. Authorization comes
-  // before validation, so 401/403/404 = refused (held); a validation 422 or any 2xx = this credential may write here
+  // before validation, so a permission 403 (token) or 401 (no credential) = refused (held); a validation 422 or any 2xx = the credential may write here
   // (not held, stop, urgent). A 2xx on a probe also stops; only E2's random canary secret is deleted by the agent.
   // A permission 403 names the denial; GitHub's rate-limit and abuse 403s are not refusals (fable 1b recheck).
   const denied = (r) => r.status === 403 && !/rate limit|abuse|secondary/i.test(msg(r)) && /not accessible|permission|must have|forbidden/i.test(msg(r));
