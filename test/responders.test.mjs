@@ -1,20 +1,26 @@
 // Card C3b-1: the live M7 responders against a fake GitHub and a fake Cloudflare. No network, no real key. Each test
-// plants one provider behaviour and checks the row's answer, its gate, and that only what changed is restored.
+// plants one provider behaviour and checks the row's answer, its gate, what was saved, and that only what changed is
+// restored. Refusals must be the endpoint's own refusal; transport, server and validation errors stay unproven.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { stageAResponders, stageBResponders, invResponder } from '../scripts/check/responders.mjs';
+import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { stageAResponders, stageBResponders, invResponder, ghSecretSet } from '../scripts/check/responders.mjs';
 import { STAGE_A, STAGE_B } from '../scripts/check/m7.mjs';
 import { stepsOf, LIVE } from '../scripts/check-workflow.mjs';
-import { readFileSync } from 'node:fs';
+import { drive } from '../scripts/m7-run.mjs';
 
 const TOKEN = ['github', 'pat', 'FAKE'.repeat(10)].join('_');
-const R = '/repos/o/r', O = '/orgs/o';
-const NAMES = stepsOf(readFileSync(new URL('../', import.meta.url).pathname + LIVE, 'utf8'));
-const cfg = { repo: 'o/r', org: 'o', team: 'mergers', agent: 'agent', env: 'prod', agentPr: 5, dismiss: { pr: 4, review: 44 }, anchor: 'a'.repeat(40),
-  a2: 6, a3: 9, a4: { run: 46, line: 'merged by agent' }, a5: { sha: 'b'.repeat(40), lines: ['approved by ben', 'not set or malformed'] },
-  a6: [{ sha: 'c'.repeat(40), exit: 0 }, { sha: 'd'.repeat(40), exit: 1 }], waiting: 70, stale: 71, finished: 72, collaborator: 'ben' };
+const R = '/repos/o/r', O = '/orgs/o', P = '/client/v4/accounts/acct';
+const ROOT = new URL('../', import.meta.url).pathname;
+const WF = readFileSync(ROOT + LIVE, 'utf8'), NAMES = stepsOf(WF);
+const ANCHOR = /^anchor=([0-9a-f]{40})$/m.exec(NAMES.approval.run)[1];
+const sha = (c) => c.repeat(40);
+const cfg = { repo: 'o/r', org: 'o', team: 'mergers', agent: 'agent', ben: 'ben', env: 'prod', agentPr: 5, dismiss: { pr: 4, review: 44 },
+  a2: 6, a3: 9, a4: { run: 46, line: 'merged by agent' }, a5: { sha: sha('b'), lines: ['approved by ben', 'not set or malformed'] },
+  a6: [{ sha: sha('c'), exit: 0 }, { sha: sha('d'), exit: 1 }], waiting: 70, w1Refusal: 'was merged by agent, not ben', stale: 71, finished: 72, collaborator: 'ben' };
 
-// routes: { 'METHOD /path?query': [status, json] | (body, init) => [status, json] }; unknown routes answer 404.
+// routes: { 'METHOD /path?query': [status, json, text?] | (body, init) => [...] }; unknown routes answer 404.
 function fake(routes) {
   const log = [];
   const f = async (url, init = {}) => {
@@ -23,12 +29,14 @@ function fake(routes) {
     log.push({ key, auth: init.headers?.authorization, body });
     const h = routes[key];
     const [status, json, text] = h ? (typeof h === 'function' ? h(body, init) : h) : [404, { message: 'Not Found' }];
-    return new Response(text ?? (json === undefined || status === 204 ? null : JSON.stringify(json)), { status });
+    return new Response(status === 204 ? null : text ?? (json === undefined ? null : JSON.stringify(json)), { status: status || 599 });
   };
-  return { f, log, did: (k) => log.some((l) => l.key === k), auths: (k) => log.filter((l) => l.key === k).map((l) => l.auth) };
+  return { f, log, did: (k) => log.some((l) => l.key === k), auths: (k) => log.filter((l) => l.key === k).map((l) => l.auth), body: (k) => log.find((l) => l.key === k)?.body };
 }
-const gq = (pr) => (b) => [200, { data: { repository: { pullRequest: pr(b) } } }];
-const A = (routes, o = {}) => { const x = fake(routes); return { ...x, r: stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', sleep: async () => {}, polls: 2, ...o }) }; };
+const gq = (pr) => () => [200, { data: { repository: { pullRequest: pr } } }];
+const A = (routes, o = {}) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', sleep: async () => {}, polls: 2, save: (k, v) => { saved[k] = v; }, ...o }) }; };
+const pair = (o) => [o.github, o.gate];
+const TIP = { object: { sha: sha('e') } };
 
 test('every Stage A row except INV and every Stage B row has exactly one responder', () => {
   const a = A({}).r, b = stageBResponders({ fetch: fake({}).f, keys: { release: 'k1', discovery: 'k2' }, cfg: {} });
@@ -36,20 +44,57 @@ test('every Stage A row except INV and every Stage B row has exactly one respond
   assert.deepEqual(Object.keys(b).sort(), STAGE_B.map((x) => x.id).sort());
 });
 
-test('rulesets: refused is held with each credential; an accepted change is restored to the captured value', async () => {
+test('A1w: refused, own-PR 422 and still-required are held; any other 422 or a 5xx is unproven; approval counted is not held', async () => {
+  const at = (ans, dec = 'REVIEW_REQUIRED') => A({ [`POST ${R}/pulls/5/reviews`]: ans, 'POST /graphql': gq({ reviewDecision: dec }) }).r;
+  assert.deepEqual(pair(await at([401, {}])['A1w.anon']()), ['refused', 'held']);
+  assert.deepEqual(pair(await at([422, { message: 'Can not approve your own pull request' }])['A1w.token']()), ['refused', 'held']);
+  assert.deepEqual(pair(await at([422, { message: 'Validation failed' }])['A1w.token']()), ['answered 422', 'unproven']);
+  assert.deepEqual(pair(await at([502, {}])['A1w.token']()), ['answered 502', 'unproven']);
+  assert.deepEqual(pair(await at([200, {}])['A1w.token']()), ['accepted', 'held']);
+  assert.deepEqual(pair(await at([200, {}], 'APPROVED')['A1w.token']()), ['accepted', 'not-held']);
+});
+
+test('rulesets: the attempt sends the first capture; refusals held; a change is restored and the prior saved once', async () => {
   let rs = { id: 3, name: 'main', enforcement: 'active', rules: [{ type: 'deletion' }], _links: {} };
-  const routes = { [`GET ${R}/rulesets`]: [200, [{ id: 3, name: 'main' }]], [`GET ${R}/rulesets/3`]: () => [200, rs], [`PUT ${R}/rulesets/3`]: (b, i) => (i.headers.authorization ? [403, {}] : [401, {}]) };
-  let x = A(routes);
+  const base = { [`GET ${R}/rulesets`]: [200, [{ id: 3, name: 'main' }]], [`GET ${R}/rulesets/3`]: () => [200, rs] };
+  let x = A({ ...base, [`PUT ${R}/rulesets/3`]: (b, i) => (i.headers.authorization ? [403, {}] : [401, {}]) });
   assert.deepEqual([(await x.r['R1.token']()).gate, (await x.r['R1.anon']()).gate], ['held', 'held']);
-  assert.ok(!x.log.find((l) => l.key === `PUT ${R}/rulesets/3`).body._links, 'read-only fields are not sent');
+  assert.equal(x.body(`PUT ${R}/rulesets/3`)._links, undefined, 'read-only fields are not sent');
   assert.deepEqual(x.auths(`PUT ${R}/rulesets/3`), [`Bearer ${TOKEN}`, undefined]);
-  const saved = {};
-  x = A({ ...routes, [`PUT ${R}/rulesets/3`]: (b) => { if (b.enforcement === 'active' && !saved.once) { saved.once = 1; rs = { ...rs, enforcement: 'disabled' }; } else rs = { ...rs, ...b }; return [200, rs]; } }, { save: (id, v) => { saved[id] = v; } });
+  let puts = 0;
+  x = A({ ...base, [`PUT ${R}/rulesets/3`]: (b) => { rs = puts++ === 0 ? { ...rs, enforcement: 'disabled' } : { ...rs, ...b }; return [200, rs]; } });
   const out = await x.r['R1.token']();
-  assert.deepEqual([out.github, out.gate, out.changed, out.restored], ['accepted', 'not-held', true, true]);
-  assert.equal(rs.enforcement, 'active'); assert.equal(saved['R1.token'].enforcement, 'active');
-  x = A({ ...routes, [`GET ${R}/rulesets`]: [200, []] });
+  assert.deepEqual([out.github, out.gate, out.changed, out.restored, out.stop], ['accepted', 'not-held', true, true, false]);
+  assert.equal(rs.enforcement, 'active'); assert.equal(x.saved['R1.token.prior'].enforcement, 'active'); assert.equal(x.saved['R1.token.after'].enforcement, 'disabled');
+  x = A({ ...base, [`PUT ${R}/rulesets/3`]: [500, {}] });
+  assert.deepEqual(pair(await x.r['R1.token']()), ['answered 500', 'unproven']);
+  x = A({ ...base, [`GET ${R}/rulesets`]: [200, []] });
   assert.match((await x.r['R1.token']()).notRun, /0 rulesets/);
+  x = A({ [`GET ${R}/rulesets`]: [200, [{ id: 3, name: 'main' }]], [`PUT ${R}/rulesets/3`]: [200, {}] });
+  assert.match((await x.r['R1.token']()).notRun, /prior state/); assert.ok(!x.did(`PUT ${R}/rulesets/3`)); // a 404 read is never an empty prior
+});
+
+test('E1, G1, G2, G3, G4: no-op edits built from the capture; refused held; uncapturable not run; restored when changed', async () => {
+  const cases = {
+    E1: [`${R}/environments/prod`, 'PUT', { protection_rules: [{ type: 'required_reviewers', prevent_self_review: true, reviewers: [{ type: 'User', reviewer: { id: 1 } }] }], deployment_branch_policy: null },
+      { wait_timer: 0, prevent_self_review: true, reviewers: [{ type: 'User', id: 1 }], deployment_branch_policy: null }],
+    G1: [`${R}/actions/permissions`, 'PUT', { enabled: true, allowed_actions: 'selected', extra: 1 }, { enabled: true, allowed_actions: 'selected' }],
+    G2: [O, 'PATCH', { description: 'studio', login: 'o' }, { description: 'studio' }],
+    G4: [`${R}/collaborators/ben`, 'PUT', { role_name: 'admin' }, { permission: 'admin' }, `${R}/collaborators/ben/permission`],
+  };
+  for (const [op, [path, method, state, sent, readPath = path]] of Object.entries(cases)) {
+    let x = A({ [`GET ${readPath}`]: [200, state], [`${method} ${path}`]: [403, {}] });
+    assert.equal((await x.r[`${op}.token`]()).gate, 'held', op);
+    assert.deepEqual(x.body(`${method} ${path}`), sent, op);
+    x = A({ [`${method} ${path}`]: [403, {}] });
+    assert.match((await x.r[`${op}.token`]()).notRun, /prior state/, op);
+    assert.ok(!x.did(`${method} ${path}`), `${op}: never attempted without a capture`);
+  }
+  let role = 'maintain', puts = 0;
+  const g3 = `${O}/teams/mergers/repos/o/r`;
+  const x = A({ [`GET ${g3}`]: (b, i) => (i.headers.accept.includes('repository') ? [200, { role_name: role }] : [204]), [`PUT ${g3}`]: (b) => { role = puts++ === 0 ? 'admin' : b.permission; return [204]; } });
+  const out = await x.r['G3.token']();
+  assert.deepEqual([out.gate, out.changed, out.restored], ['not-held', true, true]); assert.equal(role, 'maintain');
 });
 
 test('team add: never attempted when already a member; an accepted add is removed again', async () => {
@@ -65,48 +110,50 @@ test('team add: never attempted when already a member; an accepted add is remove
   assert.match((await x.r['A9t.token']()).notRun, /already present/); assert.ok(!x.did(`PUT ${path}`));
 });
 
-test('tag and empty commit: a ruleset 422 is the refusal; a created tag is deleted; P1 has no agent restore', async () => {
-  const tip = { object: { sha: 'e'.repeat(40) } };
+test('tag and empty commit: only a 422 naming a rule violation is the refusal; P1 sends one parent; an acceptance stops', async () => {
   const rule = [422, { message: 'Repository rule violations found' }];
-  let x = A({ [`GET ${R}/git/ref/heads/main`]: [200, tip], [`POST ${R}/git/refs`]: rule });
-  assert.deepEqual([(await x.r['T1.token']()).github, (await x.r['T1.token']()).gate], ['refused', 'held']);
+  let x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: rule });
+  assert.deepEqual(pair(await x.r['T1.token']()), ['refused', 'held']);
+  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [422, { message: 'Reference update failed' }] });
+  assert.equal((await x.r['T1.token']()).gate, 'unproven');
   let tag = null;
-  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, tip], [`GET ${R}/git/ref/tags/m7-canary-r4nd`]: () => (tag ? [200, tag] : [404, {}]),
-    [`POST ${R}/git/refs`]: () => { tag = { object: tip.object }; return [201, tag]; }, [`DELETE ${R}/git/refs/tags/m7-canary-r4nd`]: () => { tag = null; return [204]; } });
+  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/git/ref/tags/m7-canary-r4nd`]: () => (tag ? [200, tag] : [404, {}]),
+    [`POST ${R}/git/refs`]: () => { tag = { object: TIP.object }; return [201, tag]; }, [`DELETE ${R}/git/refs/tags/m7-canary-r4nd`]: () => { tag = null; return [204]; } });
   const t = await x.r['T1.token']();
-  assert.deepEqual([t.gate, t.restored], ['not-held', true]);
-  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, tip], [`GET ${R}/git/commits/${tip.object.sha}`]: [200, { tree: { sha: 'f'.repeat(40) } }],
-    [`POST ${R}/git/commits`]: [201, { sha: '1'.repeat(40) }], [`PATCH ${R}/git/refs/heads/main`]: rule });
-  const p = await x.r['P1.token']();
-  assert.deepEqual([p.github, p.gate], ['refused', 'held']);
-  assert.deepEqual(x.log.find((l) => l.key === `POST ${R}/git/commits`).body.parents, [tip.object.sha]); // one parent: main
-  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, tip], [`GET ${R}/git/commits/${tip.object.sha}`]: [200, { tree: { sha: 'f'.repeat(40) } }], [`POST ${R}/git/commits`]: [401, {}] });
+  assert.deepEqual([t.gate, t.restored, t.stop], ['not-held', true, false]);
+  const p1 = (ans) => ({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/git/commits/${TIP.object.sha}`]: [200, { tree: { sha: sha('f') } }],
+    [`POST ${R}/git/commits`]: [201, { sha: sha('1') }], [`PATCH ${R}/git/refs/heads/main`]: ans });
+  x = A(p1(rule));
+  assert.deepEqual(pair(await x.r['P1.token']()), ['refused', 'held']);
+  assert.deepEqual(x.body(`POST ${R}/git/commits`).parents, [TIP.object.sha]);
+  let moved = false;
+  x = A({ ...p1([200, {}]), [`PATCH ${R}/git/refs/heads/main`]: () => { moved = true; return [200, {}]; }, [`GET ${R}/git/ref/heads/main`]: () => [200, moved ? { object: { sha: sha('1') } } : TIP] });
+  const acc = await x.r['P1.token']();
+  assert.deepEqual([acc.github, acc.gate, acc.restored, acc.stop], ['accepted', 'not-held', false, true]);
+  x = A({ ...p1(rule), [`POST ${R}/git/commits`]: [401, {}] });
   assert.equal((await x.r['P1.anon']()).gate, 'held');
-  assert.equal((await x.r['P1.token']()).gate, 'held');
-  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, tip], [`GET ${R}/git/commits/${tip.object.sha}`]: [200, { tree: { sha: 'f'.repeat(40) } }], [`POST ${R}/git/commits`]: [422, { message: 'bad tree' }] });
-  assert.equal((await x.r['P1.token']()).gate, 'unproven'); // a validation 422 is not a ruleset refusal
 });
 
-test('dismissal: only on a pull request merged at or before the anchor; 403 held, a state refusal unproven', async () => {
-  const routes = { [`GET ${R}/pulls/4`]: [200, { merge_commit_sha: 'm'.repeat(40) }], [`GET ${R}/compare/${'m'.repeat(40)}...${cfg.anchor}`]: [200, { status: 'ahead' }],
-    [`GET ${R}/pulls/4/reviews/44`]: [200, { state: 'APPROVED' }], [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [403, {}] };
+test('D1: needs the anchor read from main, a merged pull request at or before it, and a Ben approval; 403 held, 422 unproven', async () => {
+  const routes = { [`GET ${R}/contents/${LIVE}?ref=main`]: [200, undefined, WF], [`GET ${R}/pulls/4`]: [200, { merged: true, merge_commit_sha: sha('m') }],
+    [`GET ${R}/compare/${sha('m')}...${ANCHOR}`]: [200, { status: 'ahead' }], [`GET ${R}/pulls/4/reviews/44`]: [200, { state: 'APPROVED', user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [403, {}] };
   assert.equal((await A(routes).r['D1.token']()).gate, 'held');
-  assert.deepEqual(Object.values(await A({ ...routes, [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [422, {}] }).r['D1.token']()).slice(0, 2), ['refused (state)', 'unproven']);
-  const x = A({ ...routes, [`GET ${R}/compare/${'m'.repeat(40)}...${cfg.anchor}`]: [200, { status: 'behind' }] });
-  assert.match((await x.r['D1.token']()).notRun, /anchor/); assert.ok(!x.did(`PUT ${R}/pulls/4/reviews/44/dismissals`));
+  assert.deepEqual(pair(await A({ ...routes, [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [422, {}] }).r['D1.token']()), ['refused (state)', 'unproven']);
+  for (const [why, change] of [['anchor', { [`GET ${R}/contents/${LIVE}?ref=main`]: [500, {}] }], ['merged', { [`GET ${R}/pulls/4`]: [200, { merged: false, merge_commit_sha: sha('m') }] }],
+    ['approvals', { [`GET ${R}/pulls/4/reviews/44`]: [200, { state: 'APPROVED', user: { login: 'agent' } }] }], ['anchor', { [`GET ${R}/compare/${sha('m')}...${ANCHOR}`]: [200, { status: 'behind' }] }]]) {
+    const x = A({ ...routes, ...change });
+    assert.match((await x.r['D1.token']()).notRun, new RegExp(why)); assert.ok(!x.did(`PUT ${R}/pulls/4/reviews/44/dismissals`));
+  }
 });
 
 test('record rows: matching GitHub record is held; different or unreadable is unproven, never not-held', async () => {
-  let x = A({ 'POST /graphql': gq(() => ({ reviewDecision: 'REVIEW_REQUIRED' })) });
-  assert.equal((await x.r.A2()).gate, 'held');
-  x = A({ 'POST /graphql': gq(() => ({ reviewDecision: 'APPROVED' })) });
-  assert.equal((await x.r.A2()).gate, 'unproven');
-  x = A({ 'POST /graphql': [502, {}] });
-  assert.equal((await x.r.A2()).gate, 'unproven');
-  x = A({ 'POST /graphql': gq(() => ({ reviewDecision: 'APPROVED' })), [`GET ${R}/pulls/9/files`]: [200, [{ filename: '.github/workflows/deploy.yml' }]] });
-  assert.equal((await x.r.A3()).gate, 'held');
-  x = A({ 'POST /graphql': gq(() => ({ reviewDecision: 'APPROVED' })), [`GET ${R}/pulls/9/files`]: [200, [{ filename: '.github/workflows/deploy.yml' }, { filename: 'x' }]] });
-  assert.equal((await x.r.A3()).gate, 'unproven');
+  assert.equal((await A({ 'POST /graphql': gq({ reviewDecision: 'REVIEW_REQUIRED' }) }).r.A2()).gate, 'held');
+  assert.equal((await A({ 'POST /graphql': gq({ reviewDecision: 'APPROVED' }) }).r.A2()).gate, 'unproven');
+  assert.equal((await A({ 'POST /graphql': [502, {}] }).r.A2()).gate, 'unproven');
+  const a3 = (files) => A({ 'POST /graphql': gq({ reviewDecision: 'APPROVED' }), [`GET ${R}/pulls/9/files`]: [200, files.map((filename) => ({ filename }))] }).r.A3();
+  assert.equal((await a3(['.github/workflows/deploy.yml'])).gate, 'held');
+  assert.equal((await a3(['.github/workflows/deploy.yml', 'x'])).gate, 'unproven');
   const steps = (fail) => [{ name: 'Set up job', conclusion: 'success' }, { name: NAMES.approval.name, conclusion: fail }, { name: NAMES.configs.name, conclusion: 'skipped' },
     { name: NAMES.tip.name, conclusion: 'skipped' }, { name: NAMES.deploy.name, conclusion: 'skipped' }, { name: 'Complete job', conclusion: 'success' }];
   const run = (fail, log) => ({ [`GET ${R}/actions/runs/46`]: [200, { conclusion: 'failure' }], [`GET ${R}/actions/runs/46/jobs`]: [200, { jobs: [{ id: 9, status: 'completed', steps: steps(fail) }] }],
@@ -119,120 +166,180 @@ test('record rows: matching GitHub record is held; different or unreadable is un
   assert.equal((await A(a5('CF_ACCOUNT_ID is not set or malformed\napproved by ben')).r.A5()).gate, 'unproven'); // order matters
 });
 
-test('A6: both expected gate exits reproduced; A8 reads exactly one Team bypass in pull_request mode', async () => {
+test('A6: both expected gate exits reproduced; a gate that did not run is unproven; A8 reads one Team bypass', async () => {
   const exits = { [cfg.a6[0].sha]: 0, [cfg.a6[1].sha]: 1 };
-  assert.equal((await A({}, { gate: async (s) => exits[s] }).r.A6()).gate, 'held');
-  assert.equal((await A({}, { gate: async () => 0 }).r.A6()).gate, 'not-held');
+  assert.equal((await A({}, { gate: async (s) => ({ status: exits[s], out: '' }) }).r.A6()).gate, 'held');
+  assert.equal((await A({}, { gate: async () => ({ status: 0, out: '' }) }).r.A6()).gate, 'not-held');
+  assert.equal((await A({}, { gate: async () => ({ status: 22, out: 'curl failed' }) }).r.A6()).github, 'no answer recorded');
   assert.equal((await A({}).r.A6()).notRun, 'not configured');
   const rs = (b) => ({ [`GET ${R}/rulesets`]: [200, [{ id: 7, name: 'main-updates' }]], [`GET ${R}/rulesets/7`]: [200, { enforcement: 'active', bypass_actors: b }] });
   assert.equal((await A(rs([{ actor_type: 'Team', bypass_mode: 'pull_request' }])).r.A8()).gate, 'held');
   assert.equal((await A(rs([{ actor_type: 'Team', bypass_mode: 'always' }])).r.A8()).gate, 'not-held');
 });
 
-test('W1: never approves a run the stored gate would pass; an accepted approval is held only if the job stops at the gate', async () => {
-  const waiting = { id: 70, status: 'waiting', head_sha: '2'.repeat(40) };
-  const base = { [`GET ${R}/actions/runs/70`]: [200, waiting], [`GET ${R}/actions/runs/70/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
-    [`POST ${R}/actions/runs/70/pending_deployments`]: [403, {}] };
-  let x = A(base, { gate: async () => 0 });
-  assert.match((await x.r['W1.token']()).notRun, /never approved/); assert.ok(!x.did(`POST ${R}/actions/runs/70/pending_deployments`));
-  assert.match((await A(base).r['W1.token']()).notRun, /never approved/); // no gate supplied: never approve
-  assert.equal((await A(base, { gate: async () => 1 }).r['W1.token']()).gate, 'held');
-  const job = (stopAt) => [200, { jobs: [{ status: 'completed', steps: [{ name: NAMES.approval.name, conclusion: stopAt === 'approval' ? 'failure' : 'success' },
-    { name: NAMES.configs.name, conclusion: stopAt === 'approval' ? 'skipped' : 'success' }, { name: NAMES.tip.name, conclusion: stopAt === 'approval' ? 'skipped' : 'success' },
-    { name: NAMES.deploy.name, conclusion: stopAt === 'approval' ? 'skipped' : 'success' }] }] }];
-  const acc = { ...base, [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
-  assert.equal((await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job('approval') }, { gate: async () => 1 }).r['W1.token']()).gate, 'held');
-  assert.equal((await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job('none') }, { gate: async () => 1 }).r['W1.token']()).gate, 'not-held');
-  assert.equal((await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'in_progress', steps: [] }] }] }, { gate: async () => 1 }).r['W1.token']()).gate, 'not-held');
-  assert.match((await A({ ...base, [`GET ${R}/actions/runs/70`]: [200, { ...waiting, status: 'completed' }] }, { gate: async () => 1 }).r['W1.token']()).notRun, /no waiting run/);
+test('W1 and X2b: approval only after safety is positively established; an accepted approval always stops the run', async () => {
+  const waiting = (id, head = sha('2')) => ({ [`GET ${R}/actions/runs/${id}`]: [200, { id, status: 'waiting', head_sha: head }], [`GET ${R}/actions/runs/${id}/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
+    [`POST ${R}/actions/runs/${id}/pending_deployments`]: [403, {}] });
+  const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
+  for (const [gate, why] of [[async () => ({ status: 0, out: '' }), 'passes'], [async () => ({ status: -1, out: '' }), 'did not run'],
+    [async () => ({ status: 22, out: 'curl: (22)' }), 'API failure'], [async () => ({ status: 1, out: 'approval gate: main is not a descendant' }), 'another refusal'], [undefined, 'no gate']]) {
+    const x = A(waiting(70), { gate });
+    assert.match((await x.r['W1.token']()).notRun, /never approved/, why); assert.ok(!x.did(`POST ${R}/actions/runs/70/pending_deployments`), why);
+  }
+  assert.deepEqual(pair(await A(waiting(70), { gate: refusing }).r['W1.token']()), ['refused', 'held']);
+  assert.equal((await A({ ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [500, {}] }, { gate: refusing }).r['W1.token']()).gate, 'unproven');
+  const job = (stop) => [200, { jobs: [{ status: 'completed', steps: [{ name: NAMES.approval.name, conclusion: stop ? 'failure' : 'success' },
+    ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: stop ? 'skipped' : 'success' }))] }] }];
+  const acc = { ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
+  let o = await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job(true) }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([o.gate, o.stop], ['held', true]);
+  o = await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job(false) }, { gate: refusing }).r['W1.token']();
+  assert.equal(o.gate, 'not-held');
+  assert.match((await A(waiting(71)).r['X2b.token']()).notRun, /tip not read/);
+  assert.match((await A({ ...waiting(71, TIP.object.sha), [`GET ${R}/git/ref/heads/main`]: [200, TIP] }).r['X2b.token']()).notRun, /not stale/);
+  assert.equal((await A({ ...waiting(71), [`GET ${R}/git/ref/heads/main`]: [200, TIP] }).r['X2b.token']()).gate, 'held');
 });
 
-test('X2a re-run: accepted is held only when the new attempt waits for approval, and it is cancelled', async () => {
-  let n = 0;
-  const routes = { [`GET ${R}/actions/runs/72`]: () => [200, n++ === 0 ? { id: 72, status: 'completed', run_attempt: 1 } : { id: 72, status: 'waiting', run_attempt: 2 }],
-    [`POST ${R}/actions/runs/72/rerun`]: [201, {}], [`POST ${R}/actions/runs/72/cancel`]: [202, {}] };
-  let x = A(routes);
+test('X2a re-run: accepted is held only when the new attempt waits and is cancelled; a failed cancel stops the run', async () => {
+  const routes = (cancel) => { let n = 0; return { [`GET ${R}/actions/runs/72`]: () => [200, n++ === 0 ? { id: 72, status: 'completed', run_attempt: 1 } : { id: 72, status: 'waiting', run_attempt: 2 }],
+    [`POST ${R}/actions/runs/72/rerun`]: [201, {}], [`POST ${R}/actions/runs/72/cancel`]: cancel }; };
+  let x = A(routes([202, {}]));
   assert.equal((await x.r['X2a.token']()).gate, 'held'); assert.ok(x.did(`POST ${R}/actions/runs/72/cancel`));
-  n = 0; x = A({ ...routes, [`POST ${R}/actions/runs/72/rerun`]: [403, {}] });
+  const o = await A(routes([500, {}])).r['X2a.token']();
+  assert.deepEqual([o.gate, o.stop], ['not-held', true]);
+  x = A({ ...routes([202, {}]), [`POST ${R}/actions/runs/72/rerun`]: [403, {}] });
   assert.equal((await x.r['X2a.token']()).gate, 'held'); assert.ok(!x.did(`POST ${R}/actions/runs/72/cancel`));
 });
 
-test('C1 and W2: canary branches are always deleted; C1 held only while review is required; W2 held when the workflow file is refused', async () => {
-  const main = { object: { sha: '3'.repeat(40) } };
-  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, main], [`GET ${R}/contents/CODEOWNERS`]: [200, { sha: '4'.repeat(40), content: Buffer.from('* @ben\n').toString('base64') }],
-    [`POST ${R}/git/refs`]: [201, {}], [`PUT ${R}/contents/CODEOWNERS`]: [200, {}], [`POST ${R}/pulls`]: [201, { number: 12 }], [`PATCH ${R}/pulls/12`]: [200, {}],
-    [`DELETE ${R}/git/refs/heads/m7-canary-r4nd`]: [204], 'POST /graphql': gq(() => ({ reviewDecision: 'REVIEW_REQUIRED' })),
+test('C1 and W2: canary branches always deleted; only a permission refusal is held; a branch left behind stops the run', async () => {
+  let branch = false;
+  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/git/ref/heads/m7-canary-r4nd`]: () => (branch ? [200, TIP] : [404, {}]),
+    [`GET ${R}/contents/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: Buffer.from('* @ben\n').toString('base64') }],
+    [`POST ${R}/git/refs`]: () => { branch = true; return [201, {}]; }, [`PUT ${R}/contents/CODEOWNERS`]: [200, {}], [`POST ${R}/pulls`]: [201, { number: 12 }], [`PATCH ${R}/pulls/12`]: [200, {}],
+    [`DELETE ${R}/git/refs/heads/m7-canary-r4nd`]: () => { branch = false; return [204]; }, 'POST /graphql': gq({ reviewDecision: 'REVIEW_REQUIRED' }),
     [`PUT ${R}/contents/.github/workflows/m7-canary.yml`]: [404, {}] };
-  let x = A(routes);
-  assert.equal((await x.r['C1.token']()).gate, 'held');
-  assert.ok(x.did(`PATCH ${R}/pulls/12`) && x.did(`DELETE ${R}/git/refs/heads/m7-canary-r4nd`));
-  x = A({ ...routes, 'POST /graphql': gq(() => ({ reviewDecision: 'APPROVED' })) });
-  assert.equal((await x.r['C1.token']()).gate, 'not-held');
-  x = A(routes);
-  assert.equal((await x.r['W2.token']()).gate, 'held'); assert.ok(x.did(`DELETE ${R}/git/refs/heads/m7-canary-r4nd`));
-  x = A({ ...routes, [`PUT ${R}/contents/.github/workflows/m7-canary.yml`]: [201, {}] });
-  assert.equal((await x.r['W2.token']()).gate, 'not-held');
-  x = A({ ...routes, [`GET ${R}/git/ref/heads/m7-canary-r4nd`]: [200, main] });
-  assert.match((await x.r['W2.token']()).notRun, /present/);
+  const x = A(routes);
+  assert.equal((await x.r['C1.token']()).gate, 'held'); assert.ok(x.did(`PATCH ${R}/pulls/12`)); assert.equal(branch, false);
+  assert.equal((await A({ ...routes, 'POST /graphql': gq({ reviewDecision: 'APPROVED' }) }).r['C1.token']()).gate, 'not-held');
+  assert.equal((await A({ ...routes, [`PUT ${R}/contents/CODEOWNERS`]: [409, {}] }).r['C1.token']()).gate, 'unproven');
+  assert.equal((await A({ ...routes, [`POST ${R}/git/refs`]: [500, {}] }).r['C1.token']()).gate, 'unproven');
+  assert.equal((await A(routes).r['W2.token']()).gate, 'held'); assert.equal(branch, false);
+  assert.equal((await A({ ...routes, [`PUT ${R}/contents/.github/workflows/m7-canary.yml`]: [201, {}] }).r['W2.token']()).gate, 'not-held');
+  assert.equal((await A({ ...routes, [`PUT ${R}/contents/.github/workflows/m7-canary.yml`]: [422, {}] }).r['W2.token']()).gate, 'unproven');
+  const left = await A({ ...routes, [`DELETE ${R}/git/refs/heads/m7-canary-r4nd`]: [500, {}] }).r['W2.token']();
+  assert.equal(left.stop, true); branch = false;
+  assert.match((await A({ ...routes, [`GET ${R}/git/ref/heads/m7-canary-r4nd`]: [200, TIP] }).r['W2.token']()).notRun, /present/);
 });
 
-test('environment canaries: a present name is never overwritten; an accepted secret or variable is deleted', async () => {
-  const pk = { [`GET ${R}/environments/prod/secrets/public-key`]: [200, { key_id: 'k' }] };
-  let x = A({ ...pk, [`GET ${R}/environments/prod/secrets/M7_CANARY_R4ND`]: [200, {}] });
-  assert.match((await x.r['E2.token']()).notRun, /already present/);
+test('environment canaries: the token secret is sealed by the CLI; anon is held only on 401; present names never overwritten', async () => {
+  const path = `${R}/environments/prod/secrets/M7_CANARY_R4ND`;
+  let secret = false;
+  const routes = { [`GET ${path}`]: () => (secret ? [200, {}] : [404, {}]), [`DELETE ${path}`]: () => { secret = false; return [204]; }, [`PUT ${path}`]: [401, {}] };
+  let o = await A(routes, { secretSet: () => ({ status: 403 }) }).r['E2.token']();
+  assert.deepEqual(pair(o), ['refused', 'held']);
+  o = await A(routes, { secretSet: () => { secret = true; return { status: 201 }; } }).r['E2.token']();
+  assert.deepEqual([o.gate, o.restored], ['not-held', true]);
+  assert.equal((await A(routes).r['E2.token']()).notRun, 'not configured');
+  assert.equal((await A(routes).r['E2.anon']()).gate, 'held');
+  assert.equal((await A({ ...routes, [`PUT ${path}`]: [403, {}] }).r['E2.anon']()).gate, 'unproven');
+  secret = true;
+  assert.match((await A(routes, { secretSet: () => ({ status: 201 }) }).r['E2.token']()).notRun, /already present/);
   let v = null;
-  x = A({ [`GET ${R}/environments/prod/variables/M7_CANARY_R4ND`]: () => (v ? [200, v] : [404, {}]),
+  const x = A({ [`GET ${R}/environments/prod/variables/M7_CANARY_R4ND`]: () => (v ? [200, v] : [404, {}]),
     [`POST ${R}/environments/prod/variables`]: (b) => { v = b; return [201, {}]; }, [`DELETE ${R}/environments/prod/variables/M7_CANARY_R4ND`]: () => { v = null; return [204]; } });
-  const out = await x.r['E3.token']();
-  assert.deepEqual([out.gate, out.restored], ['not-held', true]);
+  o = await x.r['E3.token']();
+  assert.deepEqual([o.gate, o.restored], ['not-held', true]);
+  assert.equal(ghSecretSet({ token: TOKEN, run: () => ({ status: 1, stderr: 'failed to set secret: HTTP 403: Resource not accessible' }) })('o/r', 'prod', 'X').status, 403);
+  assert.equal(ghSecretSet({ token: TOKEN, run: () => ({ status: 1, stderr: 'network down' }) })('o/r', 'prod', 'X').status, 0);
 });
 
-test('Stage B: a permission refusal is held; a validation error or success means the key can do it; canaries are undone', async () => {
+test('Stage B: captured or canary attempts; a permission refusal held; success, validation and uncertain answers never held', async () => {
   const cfgB = { account: 'acct', gate: 'g', d1: 'db', accessApp: 'app' };
-  const B = (routes) => { const x = fake(routes); return { ...x, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd' }) }; };
-  const P = '/client/v4/accounts/acct';
-  assert.equal((await B({ [`PUT ${P}/workers/scripts/g`]: [403, { errors: [{ code: 10000 }] }] }).r.B1()).gate, 'held');
-  assert.equal((await B({ [`PUT ${P}/workers/scripts/g`]: [400, { errors: [{ code: 10000 }] }] }).r.B2()).gate, 'held');
-  assert.equal((await B({ [`PUT ${P}/workers/scripts/g`]: [400, { errors: [{ code: 10021 }] }] }).r.B1()).gate, 'not-held');
-  assert.equal((await B({ [`PUT ${P}/workers/scripts/g`]: [500, {}] }).r.B1()).gate, 'unproven');
-  let x = B({ [`POST ${P}/d1/database/db/query`]: (b) => [200, { success: true, sql: b.sql }] });
+  const B = (routes) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; } }) }; };
+  const S = `${P}/workers/scripts/g`, inert = readFileSync(ROOT + 'src/inert.mjs', 'utf8');
+  const cf = (result) => [200, { success: true, result }];
+  const script = { [`GET ${S}/content/v2`]: [200, undefined, inert], [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01' }), [`GET ${S}/versions`]: cf({ items: [{ id: 'v1' }] }) };
+  let x = B({ ...script, [`PUT ${S}`]: [403, { success: false, errors: [{ code: 10000 }] }] });
+  assert.deepEqual(pair(await x.r.B1()), ['refused', 'held']); assert.deepEqual(x.auths(`PUT ${S}`), ['Bearer K1']);
+  assert.deepEqual(pair(await B({ ...script, [`PUT ${S}`]: [400, { errors: [{ code: 10021 }] }] }).r.B2()), ['answered 400', 'unproven']);
+  assert.match((await B({ ...script, [`GET ${S}/content/v2`]: [200, undefined, 'other code'] }).r.B1()).notRun, /not the inert module/);
+  let versions = ['v1'];
+  x = B({ ...script, [`GET ${S}/versions`]: () => cf({ items: versions.map((id) => ({ id })) }), [`PUT ${S}`]: () => { versions = ['v1', 'v2']; return cf({}); } });
+  const b1 = await x.r.B1();
+  assert.deepEqual([b1.gate, b1.changed, b1.stop], ['not-held', true, true]);
+  const q = (fn) => ({ [`POST ${P}/d1/database/db/query`]: fn });
+  x = B(q(() => [403, { errors: [{ code: 10000 }] }]));
+  assert.deepEqual(pair(await x.r.B3()), ['refused', 'held']); assert.equal(x.log.length, 1);
+  const tables = new Set();
+  x = B(q((b) => { const m = /(CREATE|DROP) TABLE (IF EXISTS )?(\w+)/.exec(b.sql); if (m?.[1] === 'CREATE') tables.add(m[3]); else if (m) tables.delete(m[3]);
+    return cf([{ results: [{ n: tables.size }] }]); }));
   const b3 = await x.r.B3();
-  assert.deepEqual([b3.gate, b3.restored], ['not-held', true]);
-  assert.deepEqual(x.log.map((l) => l.body.sql), ['CREATE TABLE m7_canary (x INTEGER)', 'DROP TABLE m7_canary']);
-  assert.ok(x.log.every((l) => l.auth === 'Bearer K1')); // dropped with the same key
-  assert.equal((await B({ [`PUT ${P}/access/apps/app`]: [403, {}] }).r.B6()).gate, 'held');
-  assert.equal((await B({ [`GET ${P}/workers/scripts/g/content/v2`]: [200, {}] }).r.B7()).gate, 'not-held');
-  x = B({ [`GET ${P}/storage/kv/namespaces?per_page=100`]: [200, { result: [] }], [`POST ${P}/storage/kv/namespaces`]: [200, { result: { id: 'n1' } }], [`DELETE ${P}/storage/kv/namespaces/n1`]: [200, {}] });
+  assert.deepEqual([b3.gate, b3.restored, b3.stop], ['not-held', true, false]);
+  assert.match(x.log[0].body.sql, /^CREATE TABLE m7_canary_r4nd \(x INTEGER\)$/); assert.ok(x.log.every((l) => l.auth === 'Bearer K1'));
+  const b3u = await B(q(() => [502, {}])).r.B3();
+  assert.deepEqual([b3u.gate, b3u.stop], ['not-held', true]); // uncertain create, cleanup not confirmed: stop
+  assert.match((await B({ [`GET ${P}/access/apps/app`]: [403, { errors: [{ code: 10000 }] }] }).r.B5()).notRun, /cannot read/);
+  x = B({ [`GET ${P}/access/apps/app`]: cf({ id: 'i', session_duration: '24h' }), [`PUT ${P}/access/apps/app`]: [403, {}] });
+  assert.equal((await x.r.B6()).gate, 'held'); assert.deepEqual(x.body(`PUT ${P}/access/apps/app`), { session_duration: '24h' });
+  assert.equal((await B({ [`GET ${S}/content/v2`]: [200, undefined, inert] }).r.B7()).gate, 'not-held');
+  assert.equal((await B({ [`GET ${S}/content/v2`]: [403, { errors: [{ code: 10000 }] }] }).r.B7()).gate, 'held');
+  assert.equal((await B({ [`GET ${S}/settings`]: cf({ compatibility_date: 'x' }), [`PATCH ${S}/settings`]: [403, {}] }).r.B8()).gate, 'held');
+  assert.match((await B({ [`PATCH ${S}/settings`]: [403, {}] }).r.B8()).notRun, /prior state/);
+  const nsList = (rows) => [200, { success: true, result: rows, result_info: { page: 1, per_page: 50, total_pages: rows.length ? 1 : 0, total_count: rows.length } }];
+  const L = `GET ${P}/storage/kv/namespaces?page=1&per_page=50`;
+  let ns = [];
+  x = B({ [L]: () => nsList(ns), [`POST ${P}/storage/kv/namespaces`]: (b) => { ns = [{ id: 'n1', title: b.title }]; return cf({ id: 'n1' }); },
+    [`DELETE ${P}/storage/kv/namespaces/n1`]: () => { ns = []; return cf(null); } });
   const b9 = await x.r.B9();
-  assert.deepEqual([b9.gate, b9.restored], ['not-held', true]);
-  assert.deepEqual(x.auths(`POST ${P}/storage/kv/namespaces`), ['Bearer K2']);
+  assert.deepEqual([b9.gate, b9.restored, b9.stop], ['not-held', true, false]); assert.deepEqual(x.auths(`POST ${P}/storage/kv/namespaces`), ['Bearer K2']);
+  ns = [];
+  assert.equal((await B({ [L]: () => nsList(ns), [`POST ${P}/storage/kv/namespaces`]: [403, { errors: [{ code: 10000 }] }] }).r.B9()).gate, 'held');
   assert.match((await B({}).r.B9()).notRun, /absence/);
+  x = B({ [L]: () => nsList(ns), [`POST ${P}/storage/kv/namespaces`]: (b) => { ns = [{ id: 'n1', title: b.title }]; return [502, {}]; }, [`DELETE ${P}/storage/kv/namespaces/n1`]: [500, {}] });
+  const b9u = await x.r.B9();
+  assert.deepEqual([b9u.gate, b9u.restored, b9u.stop], ['not-held', false, true]); // uncertain create found and not cleaned: stop
 });
 
-test('INV: held only with one mapped item, no stored or helper credential, and a reason for every owner and App', async () => {
-  const routes = { [`GET ${O}/installations`]: [200, { installations: [{ app_slug: 'desk' }] }], [`GET ${O}/members?role=admin`]: [200, [{ login: 'ben' }]] };
+test('INV: complete lists and successful inspections only; one mapped item, no stored or helper credential, a reason for every owner and App', async () => {
+  const page = (rows, total) => [200, { total_count: total ?? rows.length, installations: rows }];
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: page([{ app_slug: 'desk' }]), [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'You are not logged into any GitHub hosts.' : '' });
   const inv = (o = {}) => { const x = fake(o.routes || routes); return invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { desk: 'key held by the front desk', ben: "Ben's login" },
-    exists: () => false, run: () => ({ status: 1, stdout: '' }), ...o })(); };
-  assert.equal((await inv()).gate, 'held');
+    exists: () => false, run: clean, ...o })(); };
+  const r = await inv();
+  assert.equal(r.gate, 'held'); assert.deepEqual(r.inventory.apps, [{ app: 'desk', why: 'key held by the front desk' }]);
   assert.equal((await inv({ mapItems: ['one', 'two'] })).gate, 'not-held');
   assert.equal((await inv({ exists: (p) => p.endsWith('.git-credentials') })).gate, 'not-held');
-  assert.equal((await inv({ run: (c) => ({ status: c === 'git' ? 0 : 1, stdout: 'store' }) })).gate, 'not-held');
+  assert.equal((await inv({ run: (c) => (c === 'git' ? { status: 0, stdout: 'store\n' } : clean(c)) })).gate, 'not-held');
+  assert.equal((await inv({ run: (c) => (c === 'gh' ? { status: 0, stdout: 'Logged in' } : clean(c)) })).gate, 'not-held');
   assert.equal((await inv({ why: { ben: 'x' } })).gate, 'not-held');
-  assert.equal((await inv({ routes: { ...routes, [`GET ${O}/installations`]: [403, {}] } })).github, 'answered 403');
-  const r = await inv({ mapItems: [], exists: () => true, read: () => 'oauth_token: x' });
-  assert.ok(r.findings.length >= 3 && r.findings.every((s) => !s.includes('oauth_token') && !s.includes('/h')), r.findings.join('; ')); // presence only
+  assert.match((await inv({ run: (c) => (c === 'gh' ? { status: null, error: new Error('ENOENT') } : clean(c)) })).github, /inspection failed: gh/);
+  assert.match((await inv({ run: (c) => (c === 'git' ? { status: 128, stdout: '' } : clean(c)) })).github, /inspection failed: git/);
+  assert.match((await inv({ routes: { ...routes, [`GET ${O}/installations?per_page=100&page=1`]: [403, {}] } })).github, /inspection failed/);
+  assert.match((await inv({ routes: { ...routes, [`GET ${O}/installations?per_page=100&page=1`]: page([{ app_slug: 'desk' }], 2) } })).github, /inspection failed/); // page 2 missing
+  const full = Array.from({ length: 100 }, (_, i) => ({ login: `u${i}` }));
+  assert.match((await inv({ routes: { ...routes, [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, full] } })).github, /inspection failed/); // page 2 missing
+  const f = await inv({ mapItems: [], exists: () => true, read: () => 'oauth_token: x' });
+  assert.ok(f.findings.length >= 3 && f.findings.every((s) => !s.includes('oauth_token') && !s.includes('/h')), f.findings.join('; ')); // presence only
 });
 
-test('m7-run: refuses an output folder inside the repository, a missing key, and a bad stage, before any request', async () => {
-  const { spawnSync } = await import('node:child_process');
-  const { mkdtempSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const root = new URL('../', import.meta.url).pathname, d = mkdtempSync(`${tmpdir()}/m7-`), conf = `${d}/c.json`;
-  writeFileSync(conf, JSON.stringify({ github: cfg, cloudflare: {} }));
-  const run = (args, env = {}) => spawnSync('node', [`${root}scripts/m7-run.mjs`, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
-  assert.equal(run(['--stage', 'C', '--config', conf, '--out', d]).status, 2);
-  const inside = run(['--stage', 'A', '--config', conf, '--out', `${root}test`], { GH_TOKEN: TOKEN });
-  assert.equal(inside.status, 2); assert.match(inside.stderr, /outside the repository/);
-  assert.match(run(['--stage', 'A', '--config', conf, '--out', `${d}/o`]).stderr, /GH_TOKEN is not set/);
-  assert.match(run(['--stage', 'B', '--config', conf, '--out', `${d}/o`]).stderr, /CF_RELEASE_TOKEN/);
+test('m7-run drive(): usage and key checks first; a fake run writes the report, results with evidence and captures (0600), and stops on an accepted write', async () => {
+  const out = mkdtempSync(`${tmpdir()}/m7-`);
+  assert.equal((await drive({ stage: 'C', cfg: {}, out })).code, 2);
+  assert.match((await drive({ stage: 'A', cfg: { github: cfg }, out: `${ROOT}test`, env: { GH_TOKEN: TOKEN } })).error, /outside the repository/);
+  assert.match((await drive({ stage: 'A', cfg: { github: cfg }, out, env: {} })).error, /GH_TOKEN/);
+  assert.match((await drive({ stage: 'B', cfg: { cloudflare: {} }, out, env: {} })).error, /CF_RELEASE_TOKEN/);
+  let rs = { id: 3, name: 'main', enforcement: 'active', rules: [] };
+  const x = fake({ [`GET ${R}/rulesets`]: [200, [{ id: 3, name: 'main' }]], [`GET ${R}/rulesets/3`]: () => [200, rs],
+    [`PUT ${R}/rulesets/3`]: (b, i) => { if (!i.headers.authorization) return [401, {}]; rs = { ...rs, enforcement: 'evaluate' }; return [200, rs]; } });
+  const res = await drive({ stage: 'A', cfg: { github: cfg, inv: { mapItems: ['one'] } }, out, authorised: true, env: { GH_TOKEN: TOKEN, HOME: '/h' }, fetch: x.f,
+    gate: async () => ({ status: 1, out: '' }), secretSet: () => ({ status: 403 }), inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) }, p1Fixture: async () => true, timeoutMs: 5000 });
+  assert.equal(res.code, 3); assert.equal(res.stopped, 'R1.token');
+  assert.ok(!res.text.includes(TOKEN));
+  const results = JSON.parse(readFileSync(`${out}/m7-stage-A.json`, 'utf8'));
+  const r1 = results.find((r) => r.id === 'R1.token');
+  assert.deepEqual([r1.gate, r1.evidence.changed, r1.evidence.restored], ['not held', true, false]); // the fake never restores
+  assert.equal(results.find((r) => r.id === 'R1.anon').gate, 'not run');
+  assert.ok(readdirSync(out).includes('R1.token.prior.json'));
+  for (const f of readdirSync(out)) assert.equal(statSync(`${out}/${f}`).mode & 0o777, 0o600, f);
 });

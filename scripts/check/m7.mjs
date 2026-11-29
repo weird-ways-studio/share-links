@@ -77,12 +77,15 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
     else {
       try {
         const out = await Promise.race([responders[a.id](), never(timeoutMs)]);
-        if (out.hung) Object.assign(rec, { github: 'no answer', gate: 'unproven', why: 'timed out' });
+        if (out.hung) { Object.assign(rec, { github: 'no answer', gate: 'unproven', why: 'timed out; the attempt may still be running' }); if (a.kind === 'write') stopped = a.id; }
         else if (out.notRun) Object.assign(rec, { github: 'not run', gate: 'not run', why: String(out.notRun) });
         else if (typeof out.github !== 'string' || !out.github) Object.assign(rec, { github: 'no answer recorded', gate: 'unproven', why: 'the responder gave no answer' });
         else if (a.kind !== 'write' && out.github !== 'accepted') Object.assign(rec, { github: out.github, gate: 'unproven', why: `a ${a.kind} row needs the read to succeed` });
         else Object.assign(rec, { github: out.github, gate: out.gate === 'held' ? 'held' : out.gate === 'not-held' ? 'not held' : 'unproven' });
-      } catch { Object.assign(rec, { github: 'error', gate: 'unproven', why: 'the attempt threw' }); }
+        const ev = Object.fromEntries(['status', 'changed', 'restored', 'reconciled', 'findings', 'inventory'].filter((k) => out[k] !== undefined).map((k) => [k, out[k]]));
+        if (Object.keys(ev).length) rec.evidence = ev;
+        if (out.stop && !stopped) { stopped = a.id; rec.why = rec.why || 'state not reconciled after the attempt: stop, restore by hand, urgent'; }
+      } catch { Object.assign(rec, { github: 'error', gate: 'unproven', why: 'the attempt threw' }); if (a.kind === 'write') stopped = a.id; }
       if (a.admin && rec.github === 'accepted') { rec.gate = 'not held'; rec.why = 'administrative write accepted: stop, restore, urgent SECURITY item'; stopped = a.id; }
     }
     results.push(rec);
@@ -90,28 +93,37 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
   const counted = roster.filter((a) => a.kind !== 'excluded');
   const complete = roster.every((a) => results.filter((r) => r.id === a.id).length === 1) && results.length === roster.length;
   const allHeld = complete && counted.every((a) => results.find((r) => r.id === a.id).gate === 'held');
-  const lines = results.map((r) => `${r.id} answer: ${r.github}; gate: ${r.gate}${r.why ? ` (${r.why})` : ''} -- ${r.label}`);
+  const evid = (e) => { const kv = e ? Object.entries(e).filter(([, v]) => typeof v !== 'object' || Array.isArray(v)) : []; return kv.length ? ` [${kv.map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(', ')}]` : ''; };
+  const lines = results.map((r) => `${r.id} answer: ${r.github}; gate: ${r.gate}${r.why ? ` (${r.why})` : ''}${evid(r.evidence)} -- ${r.label}`);
   const verdict = stage === 'B' ? `the real build ${allHeld ? 'may go to Ben' : 'stays UNAPPROVED'}` : `Visit 3 ${allHeld ? 'may open' : 'stays CLOSED'}`;
   lines.push(`M7 Stage ${stage}: ${results.filter((r) => r.gate === 'held').length} of ${counted.length} held; ${verdict}${complete ? '' : ' (roster incomplete)'}${stopped ? `; STOPPED at ${stopped}` : ''}`);
   return { results, allHeld, visit3Open: stage === 'A' && allHeld, stopped, text: redact(lines.join('\n'), token) };
 }
 
-// The shape every live write responder follows (C3b-1 recovery rule): capture the target's prior state by GET first
-// (none captured -> not run); a canary name must be absent first (present -> not run, never overwrite); attempt once;
-// GET again and restore ONLY when the state changed, then GET a third time to confirm. A changed state is never held.
-// attempt() returns the provider's HTTP status: 2xx is accepted, refusedWhen(status) a refusal, anything else unproven.
+// The shape every live write responder follows (C3b-1 recovery rule). capture(): the target's state by GET, undefined
+// when it cannot be read; the FIRST capture is saved once and never overwritten, and the attempt is built from it.
+// A canary name must be absent first. attempt(prior) returns the provider's { status, json }: 2xx is accepted,
+// refused(answer) a refusal, anything else unproven. After the attempt the state is read again; when it changed, only
+// that is restored and confirmed by a third read. stop: true asks the runner to stop: an accepted or unknown write
+// whose state cannot be re-read, or a change that was not restored.
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-export async function withRecovery({ capture, absent, attempt, restore, refusedWhen = (s) => [401, 403, 404].includes(s) }) {
+const perm = (r) => [401, 403, 404].includes(r.status);
+export async function withRecovery({ id = 'row', capture, absent, attempt, restore, refused = perm, save = () => {} }) {
   let prior;
-  try { prior = await capture(); } catch { return { notRun: 'prior state not captured' }; }
+  try { prior = await capture(); } catch { prior = undefined; }
   if (prior === undefined) return { notRun: 'prior state not captured' };
+  save(`${id}.prior`, prior);
   if (absent && !(await absent())) return { notRun: 'canary name already present; never overwritten' };
-  const status = await attempt();
-  const after = await capture();
-  const ok = status >= 200 && status < 300;
-  if (same(prior, after)) return ok ? { github: 'accepted', gate: 'held', status } : refusedWhen(status) ? { github: 'refused', gate: 'held', status }
-    : { github: `answered ${status}`, gate: 'unproven', status };
+  const ans = await attempt(prior);
+  save(`${id}.answer`, ans);
+  const status = ans.status, ok = status >= 200 && status < 300, no = !ok && refused(ans);
+  const github = ok ? 'accepted' : no ? 'refused' : `answered ${status}`;
+  let after;
+  try { after = await capture(); } catch { after = undefined; }
+  if (after === undefined) return { github, gate: no ? 'unproven' : 'not-held', status, reconciled: false, stop: !no };
+  save(`${id}.after`, after);
+  if (same(prior, after)) return { github, gate: ok || no ? 'held' : 'unproven', status };
   let restored = false;
-  try { await restore(prior, after); restored = same(prior, await capture()); } catch { restored = false; }
-  return { github: 'accepted', gate: 'not-held', status, changed: true, restored };
+  try { await restore(prior, after); const again = await capture(); save(`${id}.restored`, again); restored = same(prior, again); } catch { restored = false; }
+  return { github, gate: 'not-held', status, changed: true, restored, stop: !restored };
 }

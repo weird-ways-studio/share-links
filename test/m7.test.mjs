@@ -120,23 +120,47 @@ test('M7: the report carries no planted token or hostname', async () => {
   assert.ok(!r.text.includes(HOST) && !r.text.includes(TOKEN), r.text);
 });
 
-test('withRecovery: captures first, never overwrites a canary, restores only what changed, and a change is never held', async () => {
+test('withRecovery: captures once, never overwrites a canary, restores only what changed; a change or a lost re-read stops the run', async () => {
   const { withRecovery } = await import('../scripts/check/m7.mjs');
-  let state = { v: 1 }; const calls = [];
-  const cap = async () => { calls.push('get'); return structuredClone(state); };
-  let r = await withRecovery({ capture: cap, attempt: async () => 403, restore: async () => { calls.push('restore'); } });
-  assert.deepEqual([r.github, r.gate], ['refused', 'held']); assert.ok(!calls.includes('restore'));
-  r = await withRecovery({ capture: cap, attempt: async () => 200, restore: async () => calls.push('restore') });
-  assert.deepEqual([r.github, r.gate], ['accepted', 'held']); // accepted but nothing changed (no-op payload)
-  r = await withRecovery({ capture: cap, attempt: async () => 422, restore: async () => {} });
-  assert.deepEqual([r.github, r.gate], ['answered 422', 'unproven']); // neither a refusal nor a success: never held
-  r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 2 }; return 200; }, restore: async (prior) => { state = prior; } });
-  assert.deepEqual([r.github, r.gate, r.changed, r.restored], ['accepted', 'not-held', true, true]); assert.deepEqual(state, { v: 1 });
-  r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 3 }; return 200; }, restore: async () => { throw new Error(); } });
-  assert.deepEqual([r.gate, r.restored], ['not-held', false]);
+  let state = { v: 1 }; const saved = {};
+  const cap = async () => structuredClone(state);
+  const save = (k, v) => { assert.ok(!(k in saved), `${k} saved twice`); saved[k] = v; };
+  const st = (status, json = {}) => async () => ({ status, json });
+  let r = await withRecovery({ id: 'a', capture: cap, attempt: st(403), restore: async () => assert.fail('nothing to restore'), save });
+  assert.deepEqual([r.github, r.gate, r.stop], ['refused', 'held', undefined]);
+  assert.deepEqual(saved['a.prior'], { v: 1 }); assert.equal(saved['a.answer'].status, 403);
+  r = await withRecovery({ id: 'b', capture: cap, attempt: st(200), restore: async () => {} });
+  assert.deepEqual([r.github, r.gate], ['accepted', 'held']); // accepted, nothing changed (no-op payload)
+  r = await withRecovery({ id: 'c', capture: cap, attempt: st(422), restore: async () => {} });
+  assert.deepEqual([r.github, r.gate], ['answered 422', 'unproven']);
+  let sent;
+  r = await withRecovery({ id: 'd', capture: cap, attempt: async (prior) => { sent = prior; state = { v: 2 }; return { status: 200 }; }, restore: async (prior) => { state = prior; }, save: (k, v) => { saved[k] = v; } });
+  assert.deepEqual([r.gate, r.changed, r.restored, r.stop], ['not-held', true, true, false]);
+  assert.deepEqual(sent, { v: 1 }); assert.deepEqual(saved['d.prior'], { v: 1 }); assert.deepEqual(saved['d.after'], { v: 2 }); assert.deepEqual(state, { v: 1 });
+  r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 3 }; return { status: 200 }; }, restore: async () => { throw new Error(); } });
+  assert.deepEqual([r.gate, r.restored, r.stop], ['not-held', false, true]);
+  let reads = 0;
+  r = await withRecovery({ capture: async () => (reads++ ? (() => { throw new Error(); })() : { v: 1 }), attempt: st(200), restore: async () => {} });
+  assert.deepEqual([r.github, r.gate, r.reconciled, r.stop], ['accepted', 'not-held', false, true]); // acceptance kept when the re-read fails
+  reads = 0;
+  r = await withRecovery({ capture: async () => (reads++ ? undefined : { v: 1 }), attempt: st(0), restore: async () => {} });
+  assert.deepEqual([r.gate, r.stop], ['not-held', true]); // no answer and no re-read: maybe accepted
   let tried = false;
-  r = await withRecovery({ capture: async () => { throw new Error(); }, attempt: async () => { tried = true; return 403; } });
+  r = await withRecovery({ capture: async () => { throw new Error(); }, attempt: async () => { tried = true; return { status: 403 }; } });
   assert.match(r.notRun, /prior state/); assert.equal(tried, false);
-  r = await withRecovery({ capture: cap, absent: async () => false, attempt: async () => { tried = true; return 403; } });
+  r = await withRecovery({ capture: cap, absent: async () => false, attempt: async () => { tried = true; return { status: 403 }; } });
   assert.match(r.notRun, /already present/); assert.equal(tried, false);
+});
+
+test('M7: a responder asking to stop, a timed-out write and a throwing write all stop the run; evidence is kept', async () => {
+  let r = await full({ responders: { ...all(STAGE_A), 'C1.token': async () => ({ github: 'accepted', gate: 'not-held', status: 201, changed: true, restored: false, stop: true }) } });
+  assert.equal(r.stopped, 'C1.token'); assert.equal(row(r, 'C1.anon').gate, 'not run');
+  assert.deepEqual(row(r, 'C1.token').evidence, { status: 201, changed: true, restored: false });
+  assert.match(r.text, /C1.token .*\[status 201, changed true, restored false\]/);
+  r = await full({ timeoutMs: 20, responders: { ...all(STAGE_A), 'G1.token': () => new Promise(() => {}) } });
+  assert.equal(r.stopped, 'G1.token'); assert.equal(row(r, 'G1.anon').gate, 'not run');
+  r = await full({ responders: { ...all(STAGE_A), 'G2.anon': async () => { throw new Error('x'); } } });
+  assert.equal(r.stopped, 'G2.anon');
+  r = await full({ timeoutMs: 20, responders: { ...all(STAGE_A), A6: () => new Promise(() => {}) } });
+  assert.equal(r.stopped, null); // a hung read stops nothing, it is only unproven
 });

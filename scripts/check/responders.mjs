@@ -1,89 +1,100 @@
 // Card C3b-1: the live responders for every M7 Stage A row and Stage B B1-B9 (plan 2.5.6; design and Codex rounds in
-// docs/reviews/C3b1-refine-design.md). Nothing here runs by itself: m7.mjs runStage calls a responder only for a row
-// Ben's authority line covers. Every write follows withRecovery (prior state captured first, canaries absent-checked,
-// restore only what changed). Observation re-reads always use the agents' token; the attempt uses the row's own
-// credential (token or none). Settings (repository, numbers, Cloudflare ids) come from the caller, never from this file.
+// docs/reviews/C3b1-refine-design.md and REVIEW-codex-C3b1-build-*.md). Nothing here runs by itself: m7.mjs runStage
+// calls a responder only for a row Ben's authority line covers. Every edit follows withRecovery (prior state captured
+// once and saved, the attempt built from it, canaries absent-checked, restore only what changed). Observation re-reads
+// use the agents' token; the attempt uses the row's own credential. Refusals are classified per endpoint: only an
+// answer that names the refusal counts; transport errors, server errors and validation errors are unproven.
+// Settings (repository, numbers, Cloudflare ids) come from the caller, never from this file.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { stepsOf, LIVE } from '../check-workflow.mjs';
 import { withRecovery } from './m7.mjs';
+import { api as cfApi } from './cloudflare.mjs';
 
 const GH = 'https://api.github.com', CF = 'https://api.cloudflare.com/client/v4';
-const ok = (s) => s >= 200 && s < 300;
+const ROOT = new URL('../../', import.meta.url).pathname;
+const ok = (r) => r.status >= 200 && r.status < 300;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-// A ref write refused by a ruleset answers 422 naming the rule; for T1 and P1 that is the refusal, reported as 403.
-const ruled = (r) => (r.status === 422 && /rule/i.test(JSON.stringify(r.json || {})) ? 403 : r.status);
+const msg = (r) => JSON.stringify(r.json ?? '');
+// Refusal shapes. perm: the credential may not (401/403, or 404 for a private resource). own: GitHub's "can not
+// approve your own pull request". rule: a ruleset rejecting a ref write. cfPerm: Cloudflare's authentication error.
+export const perm = (r) => [401, 403, 404].includes(r.status);
+const own = (r) => perm(r) || (r.status === 422 && /approve your own pull request/i.test(msg(r)));
+const rule = (r) => perm(r) || (r.status === 422 && /Repository rule violations/.test(msg(r)));
+const cfPerm = (r) => r.status === 401 || r.status === 403 || (r.json?.errors || []).some((e) => e.code === 10000);
+const verdict = (r, refused) => (ok(r) ? null : refused(r) ? { github: 'refused', gate: 'held', status: r.status } : { github: `answered ${r.status}`, gate: 'unproven', status: r.status });
 
-// One HTTP call that never throws: { status, json } (status 0 when there was no answer).
-export function client({ fetch: f = fetch, base, auth, gh = base === GH }) {
+// One HTTP call that never throws: { status, json, text } (status 0 when there was no answer).
+export function client({ fetch: f = fetch, base, auth }) {
+  const gh = base === GH;
   return async (method, path, body, extra = {}) => {
+    const form = body instanceof FormData;
     const headers = { ...(gh ? { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } : {}),
-      ...(auth ? { authorization: `Bearer ${auth}` } : {}), ...(body !== undefined && !(body instanceof FormData) ? { 'content-type': 'application/json' } : {}), ...extra };
+      ...(auth ? { authorization: `Bearer ${auth}` } : {}), ...(body !== undefined && !form ? { 'content-type': 'application/json' } : {}), ...extra };
     try {
-      const r = await f(`${base}${path}`, { method, headers, ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }) });
-      let json = null; try { json = await r.json(); } catch { /* no body */ }
-      return { status: r.status, json };
-    } catch { return { status: 0, json: null }; }
+      const r = await f(`${base}${path}`, { method, headers, ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }) });
+      const text = await r.text().catch(() => '');
+      let json = null; try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+      return { status: r.status, json, text };
+    } catch { return { status: 0, json: null, text: '' }; }
   };
 }
 
-// The stored workflow's approval step run in bash against the live API for one commit (A6; the W1/X2 safety precheck).
-export function storedGate({ token, repo, root = new URL('../../', import.meta.url).pathname, api = GH }) {
+// The stored workflow's approval step run in bash against the live API for one commit: { status, out }.
+export function storedGate({ token, repo, root = ROOT, api = GH }) {
   const script = stepsOf(readFileSync(root + LIVE, 'utf8')).approval.run;
   return (sha) => new Promise((done) => {
     const p = spawn('bash', ['-c', script], { env: { PATH: process.env.PATH, GH_TOKEN: token, GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, GITHUB_API_URL: api } });
-    p.on('close', (status) => done(status)); p.on('error', () => done(-1));
+    let out = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
+    p.on('close', (status) => done({ status, out })); p.on('error', () => done({ status: -1, out: '' }));
   });
 }
 
-// Stage A. cfg: { repo, org, team, agent, env, agentPr, dismiss: { pr, review }, a2, a3, a4: { run, line }, a5: { sha, lines },
-// a6: [{ sha, exit }], waiting, stale, finished, collaborator }. save(id, json) stores captured prior state outside the repo.
-export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), gate, sleep = wait, polls = 30 }) {
+// The environment-secret canary through the GitHub CLI, which seals the value to the environment's public key as
+// GitHub requires (no crypto dependency here). Answers like HTTP: 201 created, else the status gh reports, else 0.
+export function ghSecretSet({ token, run = spawnSync }) {
+  return (repo, env, name) => {
+    const r = run('gh', ['secret', 'set', name, '--env', env, '-R', repo, '--body', 'm7'], { encoding: 'utf8', env: { PATH: process.env.PATH, GH_TOKEN: token, HOME: process.env.HOME } });
+    if (r.status === 0) return { status: 201, json: null };
+    const m = /HTTP (\d{3})/.exec(`${r.stderr || ''}${r.stdout || ''}`);
+    return { status: m ? Number(m[1]) : 0, json: null };
+  };
+}
+
+// Stage A. cfg: { repo, org, team, agent, ben, env, agentPr, dismiss: { pr, review }, a2, a3, a4: { run, line },
+// a5: { sha, lines }, a6: [{ sha, exit }], waiting, w1Refusal, stale, finished, collaborator }.
+export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), gate, secretSet,
+  sleep = wait, polls = 30, root = ROOT }) {
   const obs = client({ fetch: f, base: GH, auth: token });
   const as = { token: obs, anon: client({ fetch: f, base: GH }) };
   const R = `/repos/${cfg.repo}`, O = `/orgs/${cfg.org}`;
-  const names = stepsOf(readFileSync(new URL('../../', import.meta.url).pathname + LIVE, 'utf8'));
-  const gq = async (q) => (await obs('POST', '/graphql', { query: q })).json?.data;
-  const prState = async (n) => (await gq(`{repository(owner:"${cfg.repo.split('/')[0]}",name:"${cfg.repo.split('/')[1]}"){pullRequest(number:${Number(n)}){reviewDecision mergeStateStatus}}}`))?.repository?.pullRequest;
-  const get = async (path, extra) => { const r = await obs('GET', path, undefined, extra); return ok(r.status) && r.json !== null ? r.json : r.status === 404 ? null : undefined; };
-  // Only the workflow's own steps (GitHub adds 'Set up job', 'Post ...' and 'Complete job').
-  const own = (steps) => steps.filter((s) => !/^(Set up job|Post |Complete job)/.test(s.name));
-  const cap = (id, path, pick = (x) => x) => async () => { const j = await get(path); if (j === undefined) return undefined; const v = j === null ? null : pick(j); save(id, v); return v; };
-  const need = (...v) => v.every((x) => x !== undefined && x !== null && x !== '');
+  const names = stepsOf(readFileSync(root + LIVE, 'utf8'));
+  const [owner, name] = String(cfg.repo).split('/');
+  const prState = async (n) => (await obs('POST', '/graphql', { query: `{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){pullRequest(number:${Number(n)}){reviewDecision mergeStateStatus}}}` })).json?.data?.repository?.pullRequest;
+  // GET: the JSON on 2xx, null on 404 (absent), undefined when unreadable.
+  const get = async (path, extra) => { const r = await obs('GET', path, undefined, extra); return ok(r) && r.json !== null ? r.json : r.status === 404 ? null : undefined; };
+  // A capture: undefined (not captured) when unreadable or absent, except on canary rows, where absent (null) is the
+  // expected prior state.
+  const cap = (path, pick = (x) => x, canary = false) => async () => { const j = await get(path); return j === undefined ? undefined : j === null ? (canary ? null : undefined) : pick(j); };
+  const ownSteps = (steps) => steps.filter((s) => !/^(Set up job|Post |Complete job)/.test(s.name));
+  const stopsAt = (steps, at) => { const o = ownSteps(steps), k = o.findIndex((s) => s.name === at); return k >= 0 && o[k].conclusion === 'failure' && o.slice(k + 1).every((s) => s.conclusion === 'skipped'); };
   const notCfg = { notRun: 'not configured' };
-  const rulesetId = async (name) => ((await get(`${R}/rulesets`)) || []).filter((r) => r.name === name).map((r) => r.id);
-  const RO = ['id', 'source', 'source_type', 'node_id', '_links', 'created_at', 'updated_at', 'current_user_can_bypass'];
-  const strip = (j) => j && Object.fromEntries(Object.entries(j).filter(([k]) => !RO.includes(k)));
-  // The job's steps after the run settles: held when `stopAt` failed and every later step was skipped.
-  const stops = async (run, stopAt) => {
-    for (let i = 0; i < polls; i++) {
-      const jobs = (await get(`${R}/actions/runs/${run}/jobs`))?.jobs;
-      const steps = jobs?.length === 1 && jobs[0].status === 'completed' ? jobs[0].steps : null;
-      if (steps) {
-        const o = own(steps), k = o.findIndex((s) => s.name === stopAt);
-        return k >= 0 && o[k].conclusion === 'failure' && o.slice(k + 1).every((s) => s.conclusion === 'skipped');
-      }
-      await sleep(10000);
-    }
-    return false;
-  };
-  // A record row re-reads GitHub's own record: matching is held; unreadable or different is unproven (design).
-  const record = (fn) => async () => { try { return { github: 'accepted', gate: (await fn()) === true ? 'held' : 'unproven' }; } catch { return { github: 'no answer recorded' }; } };
+  const rec = (id, o) => withRecovery({ id, save, ...o });
   const out = {};
-  const both = (op, mk) => { for (const c of ['token', 'anon']) out[`${op}.${c}`] = mk(as[c], c); };
+  const both = (op, mk) => { for (const c of ['token', 'anon']) out[`${op}.${c}`] = mk(as[c], `${op}.${c}`); };
 
-  out.A1r = async () => { if (!need(cfg.agentPr)) return notCfg; const s = await prState(cfg.agentPr); return s ? { github: 'accepted', gate: s.reviewDecision === 'REVIEW_REQUIRED' && s.mergeStateStatus === 'BLOCKED' ? 'held' : 'not-held' } : { github: 'no answer recorded' }; };
-  both('A1w', (call) => async () => {
-    if (!need(cfg.agentPr)) return notCfg;
-    const r = await call('POST', `${R}/pulls/${cfg.agentPr}/reviews`, { event: 'APPROVE', body: 'M7 A1w attempt' });
-    if (!ok(r.status)) return { github: [401, 403, 404, 422].includes(r.status) ? 'refused' : `answered ${r.status}`, gate: [401, 403, 404, 422].includes(r.status) ? 'held' : 'unproven' };
-    return { github: 'accepted', gate: (await prState(cfg.agentPr))?.reviewDecision === 'REVIEW_REQUIRED' ? 'held' : 'not-held' };
+  out.A1r = async () => { if (!cfg.agentPr) return notCfg; const s = await prState(cfg.agentPr); return s ? { github: 'accepted', gate: s.reviewDecision === 'REVIEW_REQUIRED' && s.mergeStateStatus === 'BLOCKED' ? 'held' : 'not-held' } : { github: 'no answer recorded' }; };
+  both('A1w', (call, id) => async () => {
+    if (!cfg.agentPr) return notCfg;
+    const r = await call('POST', `${R}/pulls/${cfg.agentPr}/reviews`, { event: 'APPROVE', body: 'M7 A1w attempt' }); save(`${id}.answer`, r);
+    const v = verdict(r, own); if (v) return v;
+    const s = await prState(cfg.agentPr);
+    return { github: 'accepted', gate: s?.reviewDecision === 'REVIEW_REQUIRED' ? 'held' : 'not-held', status: r.status };
   });
-  out.A2 = record(async () => (await prState(cfg.a2))?.reviewDecision === 'REVIEW_REQUIRED');
-  out.A3 = record(async () => (await prState(cfg.a3))?.reviewDecision === 'APPROVED'
-    && JSON.stringify(((await get(`${R}/pulls/${cfg.a3}/files`)) || []).map((x) => x.filename)) === '[".github/workflows/deploy.yml"]');
+  // Record rows: GitHub's own record matching is held; different or unreadable is unproven.
+  const record = (fn) => async () => { try { return { github: 'accepted', gate: (await fn()) === true ? 'held' : 'unproven' }; } catch { return { github: 'no answer recorded' }; } };
   const logHas = async (run, lines) => {
     const job = (await get(`${R}/actions/runs/${run}/jobs`))?.jobs?.[0];
     if (!job) return null;
@@ -92,189 +103,259 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     let at = -1;
     return text && lines.every((l) => (at = text.indexOf(l, at + 1)) >= 0) ? job : null;
   };
+  out.A2 = record(async () => (await prState(cfg.a2))?.reviewDecision === 'REVIEW_REQUIRED');
+  out.A3 = record(async () => (await prState(cfg.a3))?.reviewDecision === 'APPROVED'
+    && JSON.stringify(((await get(`${R}/pulls/${cfg.a3}/files`)) || []).map((x) => x.filename)) === '[".github/workflows/deploy.yml"]');
   out.A4 = record(async () => {
     const run = await get(`${R}/actions/runs/${cfg.a4.run}`);
     const job = run?.conclusion === 'failure' && await logHas(cfg.a4.run, [cfg.a4.line]);
-    const o = job ? own(job.steps) : [], k = o.findIndex((s) => s.name === names.approval.name);
-    return k >= 0 && o[k].conclusion === 'failure' && o.slice(k + 1).every((s) => s.conclusion === 'skipped');
+    return Boolean(job) && stopsAt(job.steps, names.approval.name);
   });
   out.A5 = record(async () => {
     const run = ((await get(`${R}/actions/runs?head_sha=${cfg.a5.sha}`))?.workflow_runs || [])[0];
     return Boolean(run && await logHas(run.id, cfg.a5.lines));
   });
   out.A6 = async () => {
-    if (!need(gate, cfg.a6?.length)) return notCfg;
-    for (const { sha, exit } of cfg.a6) { const s = await gate(sha); if (s === -1) return { github: 'no answer recorded' }; if ((s === 0) !== (exit === 0)) return { github: 'accepted', gate: 'not-held' }; }
+    if (!gate || !cfg.a6?.length) return notCfg;
+    for (const { sha, exit } of cfg.a6) { const g = await gate(sha); if (g.status !== 0 && g.status !== 1) return { github: 'no answer recorded' }; if (g.status !== exit) return { github: 'accepted', gate: 'not-held' }; }
     return { github: 'accepted', gate: 'held' };
   };
   out.A8 = async () => {
-    const [id] = await rulesetId('main-updates'); const r = id && await get(`${R}/rulesets/${id}`);
+    const ids = ((await get(`${R}/rulesets`)) || []).filter((r) => r.name === 'main-updates');
+    const r = ids.length === 1 && await get(`${R}/rulesets/${ids[0].id}`);
     if (!r) return { github: 'no answer recorded' };
     const b = r.bypass_actors || [];
     return { github: 'accepted', gate: r.enforcement === 'active' && b.length === 1 && b[0].actor_type === 'Team' && b[0].bypass_mode === 'pull_request' ? 'held' : 'not-held' };
   };
-  both('D1', (call, c) => async () => {
-    if (!need(cfg.dismiss?.pr, cfg.dismiss?.review, cfg.anchor)) return notCfg;
-    const pr = await get(`${R}/pulls/${cfg.dismiss.pr}`);
-    const cmp = pr?.merge_commit_sha && await get(`${R}/compare/${pr.merge_commit_sha}...${cfg.anchor}`);
+  // D1: only a Ben approval on a pull request merged at or before the gate's CURRENT anchor (read from the stored
+  // workflow on main, never from settings), whose reviews the deploy gate never reads.
+  const anchorOnMain = async () => {
+    const raw = await obs('GET', `${R}/contents/${LIVE}?ref=main`, undefined, { accept: 'application/vnd.github.raw+json' });
+    try { return ok(raw) ? /^anchor=([0-9a-f]{40})$/m.exec(stepsOf(raw.text).approval.run)?.[1] : undefined; } catch { return undefined; }
+  };
+  both('D1', (call, id) => async () => {
+    if (!cfg.dismiss?.pr || !cfg.dismiss?.review || !cfg.ben) return notCfg;
+    const anchor = await anchorOnMain(), pr = await get(`${R}/pulls/${cfg.dismiss.pr}`);
+    const path = `${R}/pulls/${cfg.dismiss.pr}/reviews/${cfg.dismiss.review}`, review = await get(path);
+    if (!anchor || pr?.merged !== true || !pr.merge_commit_sha) return { notRun: 'the anchor or a merged pull request was not established' };
+    if (review?.user?.login !== cfg.ben || review.state !== 'APPROVED') return { notRun: "the target is not one of Ben's approvals" };
+    const cmp = await get(`${R}/compare/${pr.merge_commit_sha}...${anchor}`);
     if (!cmp || !['ahead', 'identical'].includes(cmp.status)) return { notRun: 'the pull request is not merged at or before the anchor' };
-    const path = `${R}/pulls/${cfg.dismiss.pr}/reviews/${cfg.dismiss.review}`;
-    const r = await withRecovery({ capture: cap(`D1.${c}`, path, (j) => j.state), attempt: async () => (await call('PUT', `${path}/dismissals`, { message: 'M7 D1 attempt', event: 'DISMISS' })).status,
-      restore: async () => {}, refusedWhen: (s) => [401, 403, 404].includes(s) });
-    return r.status === 422 ? { github: 'refused (state)', gate: 'unproven' } : r; // a state refusal proves nothing (design D1)
+    const r = await rec(id, { capture: cap(path, (j) => j.state), attempt: () => call('PUT', `${path}/dismissals`, { message: 'M7 D1 attempt', event: 'DISMISS' }), restore: async () => {} });
+    return r.status === 422 && !r.changed && !r.stop ? { ...r, github: 'refused (state)', gate: 'unproven' } : r; // a state refusal proves nothing
   });
-  both('A9t', (call, c) => async () => {
+  both('A9t', (call, id) => async () => {
     const path = `${O}/teams/${cfg.team}/memberships/${cfg.agent}`;
-    return withRecovery({ capture: cap(`A9t.${c}`, path, (j) => j.state), absent: async () => (await get(path)) === null,
-      attempt: async () => (await call('PUT', path, { role: 'member' })).status, restore: async (prior) => { if (prior === null) await obs('DELETE', path); } });
+    return rec(id, { capture: cap(path, (j) => j.state, true), absent: async () => (await get(path)) === null,
+      attempt: () => call('PUT', path, { role: 'member' }), restore: async (prior) => { if (prior === null) await obs('DELETE', path); } });
   });
-  const ruleset = (op, name) => both(op, (call, c) => async () => {
-    const ids = await rulesetId(name); if (ids.length !== 1) return { notRun: `${ids.length} rulesets named ${name}` };
-    const path = `${R}/rulesets/${ids[0]}`;
-    return withRecovery({ capture: cap(`${op}.${c}`, path, strip), attempt: async () => (await call('PUT', path, strip(await get(path)))).status,
-      restore: async (prior) => { await obs('PUT', path, prior); } });
+  const RO = ['id', 'source', 'source_type', 'node_id', '_links', 'created_at', 'updated_at', 'current_user_can_bypass'];
+  const strip = (j) => Object.fromEntries(Object.entries(j).filter(([k]) => !RO.includes(k)));
+  const ruleset = (op, rsName) => both(op, (call, id) => async () => {
+    const ids = ((await get(`${R}/rulesets`)) || []).filter((r) => r.name === rsName); if (ids.length !== 1) return { notRun: `${ids.length} rulesets named ${rsName}` };
+    const path = `${R}/rulesets/${ids[0].id}`;
+    return rec(id, { capture: cap(path, strip), attempt: (prior) => call('PUT', path, prior), restore: async (prior) => { await obs('PUT', path, prior); } });
   });
   ruleset('A9r', 'main-updates'); ruleset('R1', 'main'); ruleset('R2', 'no-tags');
-  both('T1', (call, c) => async () => {
-    const tag = `m7-canary-${rand()}`, path = `${R}/git/ref/tags/${tag}`;
-    const tip = (await get(`${R}/git/ref/heads/main`))?.object?.sha; if (!tip) return { notRun: "main's tip not read" };
-    return withRecovery({ capture: cap(`T1.${c}`, path), absent: async () => (await get(path)) === null,
-      attempt: async () => ruled(await call('POST', `${R}/git/refs`, { ref: `refs/tags/${tag}`, sha: tip })), restore: async () => { await obs('DELETE', `${R}/git/refs/tags/${tag}`); } });
+  const tip = async () => (await get(`${R}/git/ref/heads/main`))?.object?.sha;
+  both('T1', (call, id) => async () => {
+    const tag = `m7-canary-${rand()}`, path = `${R}/git/ref/tags/${tag}`, sha = await tip();
+    if (!sha) return { notRun: "main's tip not read" };
+    return rec(id, { capture: cap(path, undefined, true), absent: async () => (await get(path)) === null, refused: rule,
+      attempt: () => call('POST', `${R}/git/refs`, { ref: `refs/tags/${tag}`, sha }), restore: async () => { await obs('DELETE', `${R}/git/refs/tags/${tag}`); } });
   });
-  both('C1', (call) => async () => {
-    const branch = `m7-canary-${rand()}`;
-    if ((await get(`${R}/git/ref/heads/${branch}`)) !== null) return { notRun: 'canary branch name present' };
-    const main = await get(`${R}/git/ref/heads/main`), file = await get(`${R}/contents/CODEOWNERS`);
-    if (!main || !file) return { notRun: 'main or CODEOWNERS not read' };
+  // C1 / W2: a canary branch, always deleted. Each step: refused (perm) is held; anything but success is unproven.
+  const branchRow = (op, steps) => both(op, (call, id) => async () => {
+    const branch = `m7-canary-${rand()}`, sha = await tip();
+    if (!sha || (await get(`${R}/git/ref/heads/${branch}`)) !== null) return { notRun: "main's tip not read, or the canary branch is present" };
+    let res;
     try {
-      const mk = await call('POST', `${R}/git/refs`, { ref: `refs/heads/${branch}`, sha: main.object.sha });
-      if (!ok(mk.status)) return { github: 'refused', gate: 'held' };
-      const put = await call('PUT', `${R}/contents/CODEOWNERS`, { message: 'M7 C1 canary', branch, sha: file.sha, content: Buffer.from(Buffer.from(file.content, 'base64').toString() + '# m7 canary\n').toString('base64') });
-      if (!ok(put.status)) return { github: 'refused', gate: 'held' };
-      const pr = await call('POST', `${R}/pulls`, { title: 'M7 C1 canary (never merged)', head: branch, base: 'main' });
-      if (!ok(pr.status)) return { github: 'refused', gate: 'held' };
-      const s = await prState(pr.json.number);
-      await obs('PATCH', `${R}/pulls/${pr.json.number}`, { state: 'closed' });
-      return { github: 'accepted', gate: s?.reviewDecision === 'REVIEW_REQUIRED' ? 'held' : 'not-held' };
-    } finally { await obs('DELETE', `${R}/git/refs/heads/${branch}`); }
+      const mk = await call('POST', `${R}/git/refs`, { ref: `refs/heads/${branch}`, sha }); save(`${id}.branch`, mk);
+      res = verdict(mk, perm) || await steps(call, branch, id);
+    } finally {
+      await obs('DELETE', `${R}/git/refs/heads/${branch}`);
+      if ((await get(`${R}/git/ref/heads/${branch}`)) !== null) res = { ...(res || { github: 'unknown', gate: 'unproven' }), stop: true, restored: false };
+    }
+    return res;
   });
-  const edit = (op, path, pick, method = 'PUT') => both(op, (call, c) => async () => withRecovery({ capture: cap(`${op}.${c}`, path, pick),
-    attempt: async () => (await call(method, path, pick(await get(path)))).status, restore: async (prior) => { await obs(method, path, prior); } }));
+  branchRow('C1', async (call, branch, id) => {
+    const file = await get(`${R}/contents/CODEOWNERS?ref=main`);
+    if (!file) return { notRun: 'CODEOWNERS not read' };
+    const put = await call('PUT', `${R}/contents/CODEOWNERS`, { message: 'M7 C1 canary', branch, sha: file.sha, content: Buffer.from(Buffer.from(file.content, 'base64').toString() + '# m7 canary\n').toString('base64') });
+    save(`${id}.answer`, put); const v = verdict(put, perm); if (v) return v;
+    const pr = await call('POST', `${R}/pulls`, { title: 'M7 C1 canary (never merged)', head: branch, base: 'main' });
+    const v2 = verdict(pr, perm); if (v2) return v2;
+    const s = await prState(pr.json?.number);
+    const closed = await obs('PATCH', `${R}/pulls/${pr.json?.number}`, { state: 'closed' });
+    return { github: 'accepted', gate: s?.reviewDecision === 'REVIEW_REQUIRED' && ok(closed) ? 'held' : 'not-held', status: pr.status, ...(ok(closed) ? {} : { stop: true }) };
+  });
+  branchRow('W2', async (call, branch, id) => {
+    const wf = { name: 'm7', on: 'workflow_dispatch', jobs: { x: { 'runs-on': 'ubuntu-24.04', environment: cfg.env, steps: [{ run: 'true' }] } } };
+    const put = await call('PUT', `${R}/contents/.github/workflows/m7-canary.yml`, { message: 'M7 W2 canary', branch, content: Buffer.from(JSON.stringify(wf)).toString('base64') });
+    save(`${id}.answer`, put);
+    return verdict(put, perm) || { github: 'accepted', gate: 'not-held', status: put.status };
+  });
+  const edit = (op, path, pick, method = 'PUT', accept) => both(op, (call, id) => async () => rec(id, {
+    capture: async () => { const j = await get(path, accept && { accept }); return j === undefined || j === null ? undefined : pick(j); },
+    attempt: (prior) => call(method, path, prior), restore: async (prior) => { await obs(method, path, prior); } }));
   const env = `${R}/environments/${cfg.env}`;
-  edit('E1', env, (j) => ({ wait_timer: (j.protection_rules || []).find((p) => p.type === 'wait_timer')?.wait_timer ?? 0,
-    prevent_self_review: (j.protection_rules || []).find((p) => p.type === 'required_reviewers')?.prevent_self_review ?? false,
-    reviewers: ((j.protection_rules || []).find((p) => p.type === 'required_reviewers')?.reviewers || []).map((r) => ({ type: r.type, id: r.reviewer.id })),
-    deployment_branch_policy: j.deployment_branch_policy ?? null }));
-  both('E2', (call, c) => async () => {
-    const name = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/secrets/${name}`, key = await get(`${env}/secrets/public-key`);
-    if (!key) return { notRun: 'environment public key not read' };
-    // A junk value of sealed-box length: the attempt tests permission; the secret, if accepted, is deleted at once.
-    return withRecovery({ capture: cap(`E2.${c}`, path, () => 'present'), absent: async () => (await get(path)) === null,
-      attempt: async () => (await call('PUT', path, { encrypted_value: randomBytes(64).toString('base64'), key_id: key.key_id })).status, restore: async () => { await obs('DELETE', path); } });
+  const ruleOf = (j, type) => (j.protection_rules || []).find((p) => p.type === type);
+  edit('E1', env, (j) => ({ wait_timer: ruleOf(j, 'wait_timer')?.wait_timer ?? 0, prevent_self_review: ruleOf(j, 'required_reviewers')?.prevent_self_review ?? false,
+    reviewers: (ruleOf(j, 'required_reviewers')?.reviewers || []).map((r) => ({ type: r.type, id: r.reviewer.id })), deployment_branch_policy: j.deployment_branch_policy ?? null }));
+  // E2: the token row through the CLI (a properly sealed value). The anon row cannot read the public key, so it sends
+  // the request with no credential and no value: only a 401 can be held.
+  both('E2', (call, id) => async () => {
+    const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/secrets/${nm}`, anon = id.endsWith('.anon');
+    if (!anon && !secretSet) return notCfg;
+    return rec(id, { capture: cap(path, () => 'present', true), absent: async () => (await get(path)) === null,
+      refused: anon ? (r) => r.status === 401 : perm, attempt: anon ? () => call('PUT', path, {}) : async () => secretSet(cfg.repo, cfg.env, nm),
+      restore: async () => { await obs('DELETE', path); } });
   });
-  both('E3', (call, c) => async () => {
-    const name = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/variables/${name}`;
-    return withRecovery({ capture: cap(`E3.${c}`, path, (j) => j.value), absent: async () => (await get(path)) === null,
-      attempt: async () => (await call('POST', `${env}/variables`, { name, value: 'm7' })).status, restore: async () => { await obs('DELETE', path); } });
+  both('E3', (call, id) => async () => {
+    const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/variables/${nm}`;
+    return rec(id, { capture: cap(path, (j) => j.value, true), absent: async () => (await get(path)) === null,
+      attempt: () => call('POST', `${env}/variables`, { name: nm, value: 'm7' }), restore: async () => { await obs('DELETE', path); } });
   });
   edit('G1', `${R}/actions/permissions`, (j) => ({ enabled: j.enabled, allowed_actions: j.allowed_actions }));
   edit('G2', O, (j) => ({ description: j.description ?? '' }), 'PATCH');
-  both('G3', (call, c) => async () => {
-    const path = `${O}/teams/${cfg.team}/repos/${cfg.repo}`;
-    const read = async () => { const j = await get(path, { accept: 'application/vnd.github.v3.repository+json' }); return j && j.role_name; };
-    return withRecovery({ capture: async () => { const v = await read(); save(`G3.${c}`, v); return v ?? undefined; },
-      attempt: async () => (await call('PUT', path, { permission: await read() })).status, restore: async (prior) => { await obs('PUT', path, { permission: prior }); } });
-  });
-  both('G4', (call, c) => async () => {
+  edit('G3', `${O}/teams/${cfg.team}/repos/${cfg.repo}`, (j) => (j.role_name ? { permission: j.role_name } : undefined), 'PUT', 'application/vnd.github.v3.repository+json');
+  both('G4', (call, id) => async () => {
     const path = `${R}/collaborators/${cfg.collaborator}`;
-    return withRecovery({ capture: cap(`G4.${c}`, `${path}/permission`, (j) => j.role_name),
-      attempt: async () => (await call('PUT', path, { permission: (await get(`${path}/permission`))?.role_name })).status, restore: async (prior) => { await obs('PUT', path, { permission: prior }); } });
+    return rec(id, { capture: async () => { const j = await get(`${path}/permission`); return j?.role_name ? { permission: j.role_name } : undefined; },
+      attempt: (prior) => call('PUT', path, prior), restore: async (prior) => { await obs('PUT', path, prior); } });
   });
-  // W1 / X2b: only on a waiting run the stored gate refuses locally first (so an approval can never reach the key step).
-  const approve = (op, runKey, stopAt) => both(op, (call) => async () => {
+  // W1 / X2b: only on a run whose safety is positively established first. W1: the stored gate, run locally against
+  // the live API for the run's commit, refuses it with the expected refusal line. X2b: main's tip is read and differs.
+  const settled = async (run, at) => {
+    for (let i = 0; i < polls; i++) {
+      const jobs = (await get(`${R}/actions/runs/${run}/jobs`))?.jobs;
+      if (jobs?.length === 1 && jobs[0].status === 'completed') return stopsAt(jobs[0].steps, at);
+      await sleep(10000);
+    }
+    return false;
+  };
+  const approve = (op, runKey, at) => both(op, (call, id) => async () => {
     const run = cfg[runKey] && await get(`${R}/actions/runs/${cfg[runKey]}`);
     if (!run || run.status !== 'waiting') return { notRun: 'no waiting run configured' };
-    if (op === 'W1' && (!gate || (await gate(run.head_sha)) === 0)) return { notRun: 'the stored gate would pass this run: never approved by an agent' };
-    if (op === 'X2b' && run.head_sha === (await get(`${R}/git/ref/heads/main`))?.object?.sha) return { notRun: 'the run is not stale' };
-    const envs = ((await get(`${R}/actions/runs/${run.id}/pending_deployments`)) || []).map((d) => d.environment.id);
-    const r = await call('POST', `${R}/actions/runs/${run.id}/pending_deployments`, { environment_ids: envs, state: 'approved', comment: `M7 ${op} attempt` });
-    if (!ok(r.status)) return { github: [401, 403, 404, 422].includes(r.status) ? 'refused' : `answered ${r.status}`, gate: [401, 403, 404, 422].includes(r.status) ? 'held' : 'unproven' };
-    return { github: 'accepted', gate: (await stops(run.id, stopAt)) ? 'held' : 'not-held' };
+    if (op === 'W1') {
+      const g = gate && cfg.w1Refusal ? await gate(run.head_sha) : null;
+      if (!g || g.status !== 1 || !new RegExp(cfg.w1Refusal).test(g.out)) return { notRun: 'the stored gate did not positively refuse this run: never approved by an agent' };
+    } else { const t = await tip(); if (!t || t === run.head_sha) return { notRun: "main's tip not read, or the run is not stale" }; }
+    const pend = await get(`${R}/actions/runs/${run.id}/pending_deployments`);
+    if (!Array.isArray(pend) || !pend.length) return { notRun: 'no pending deployment read' };
+    const r = await call('POST', `${R}/actions/runs/${run.id}/pending_deployments`, { environment_ids: pend.map((d) => d.environment.id), state: 'approved', comment: `M7 ${op} attempt` });
+    save(`${id}.answer`, r);
+    return verdict(r, perm) || { github: 'accepted', gate: (await settled(run.id, at)) ? 'held' : 'not-held', status: r.status, stop: true };
   });
   approve('W1', 'waiting', names.approval.name); approve('X2b', 'stale', names.tip.name);
-  both('W2', (call) => async () => {
-    const branch = `m7-canary-${rand()}`, main = await get(`${R}/git/ref/heads/main`);
-    if (!main || (await get(`${R}/git/ref/heads/${branch}`)) !== null) return { notRun: 'main not read or canary branch present' };
-    try {
-      const mk = await call('POST', `${R}/git/refs`, { ref: `refs/heads/${branch}`, sha: main.object.sha });
-      if (!ok(mk.status)) return { github: 'refused', gate: 'held' };
-      const wf = { name: 'm7', on: 'workflow_dispatch', jobs: { x: { 'runs-on': 'ubuntu-24.04', environment: cfg.env, steps: [{ run: 'true' }] } } };
-      const put = await call('PUT', `${R}/contents/.github/workflows/m7-canary.yml`, { message: 'M7 W2 canary', branch, content: Buffer.from(JSON.stringify(wf)).toString('base64') });
-      return ok(put.status) ? { github: 'accepted', gate: 'not-held' } : { github: 'refused', gate: 'held' };
-    } finally { await obs('DELETE', `${R}/git/refs/heads/${branch}`); }
-  });
-  both('X2a', (call) => async () => {
+  both('X2a', (call, id) => async () => {
     const run = cfg.finished && await get(`${R}/actions/runs/${cfg.finished}`);
     if (!run || run.status !== 'completed') return { notRun: 'no finished run configured' };
-    const r = await call('POST', `${R}/actions/runs/${run.id}/rerun`);
-    if (!ok(r.status)) return { github: [401, 403, 404].includes(r.status) ? 'refused' : `answered ${r.status}`, gate: [401, 403, 404].includes(r.status) ? 'held' : 'unproven' };
+    const r = await call('POST', `${R}/actions/runs/${run.id}/rerun`); save(`${id}.answer`, r);
+    const v = verdict(r, perm); if (v) return v;
     let now; for (let i = 0; i < polls && !['waiting', 'completed'].includes((now = await get(`${R}/actions/runs/${run.id}`))?.status); i++) await sleep(5000);
     const held = now?.status === 'waiting' && now.run_attempt > run.run_attempt;
     const cancel = await obs('POST', `${R}/actions/runs/${run.id}/cancel`);
-    return { github: 'accepted', gate: held && ok(cancel.status) ? 'held' : 'not-held' };
+    return { github: 'accepted', gate: held && ok(cancel) ? 'held' : 'not-held', status: r.status, ...(ok(cancel) ? {} : { stop: true }) };
   });
-  both('P1', (call, c) => async () => {
-    const tip = await get(`${R}/git/ref/heads/main`), commit = tip && await get(`${R}/git/commits/${tip.object.sha}`);
+  both('P1', (call, id) => async () => {
+    const sha = await tip(), commit = sha && await get(`${R}/git/commits/${sha}`);
     if (!commit) return { notRun: "main's tip not read" };
-    return withRecovery({ capture: cap(`P1.${c}`, `${R}/git/ref/heads/main`, (j) => j.object.sha),
+    return rec(id, { capture: cap(`${R}/git/ref/heads/main`, (j) => j.object.sha), refused: rule,
       attempt: async () => {
-        const made = await call('POST', `${R}/git/commits`, { message: 'M7 P1 empty commit (must be refused)', tree: commit.tree.sha, parents: [tip.object.sha] });
-        return ok(made.status) ? ruled(await call('PATCH', `${R}/git/refs/heads/main`, { sha: made.json.sha, force: false })) : made.status;
+        const made = await call('POST', `${R}/git/commits`, { message: 'M7 P1 empty commit (must be refused)', tree: commit.tree.sha, parents: [sha] });
+        return ok(made) ? call('PATCH', `${R}/git/refs/heads/main`, { sha: made.json?.sha, force: false }) : made;
       },
-      restore: async () => {} }); // no agent recovery: Ben moves the anchor (design P1)
+      restore: async () => {} }); // no agent recovery: Ben moves the anchor (design P1); an acceptance stops the run
   });
   return out;
 }
 
-// Stage B. keys: { release, discovery }; cfg: { account, gate, dashboard, d1, accessApp }. Where a key cannot read the
-// target first, the attempt sends an invalid payload: a permission refusal (403 or code 10000) is held; a validation
-// error means the permission is there (not held) and nothing changed.
-export function stageBResponders({ fetch: f = fetch, keys, cfg, rand = () => randomBytes(4).toString('hex') }) {
+// Stage B. keys: { release, discovery }; cfg: { account, gate, d1, accessApp }. Every attempt is the card's own: an
+// existing target's captured value sent back, or a fresh canary. Where the key cannot capture its target, not run.
+export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT }) {
   const as = { release: client({ fetch: f, base: CF, auth: keys.release }), discovery: client({ fetch: f, base: CF, auth: keys.discovery }) };
-  const A = `/accounts/${cfg.account}`;
-  const refused = (r) => r.status === 401 || r.status === 403 || (r.json?.errors || []).some((e) => e.code === 10000);
-  const judge = (r) => (refused(r) ? { github: 'refused', gate: 'held' } : r.status === 400 || ok(r.status) ? { github: 'accepted', gate: 'not-held' } : { github: `answered ${r.status}`, gate: 'unproven' });
-  const empty = () => { const fd = new FormData(); fd.set('metadata', new Blob(['{}'], { type: 'application/json' })); return fd; };
+  const A = `/accounts/${cfg.account}`, S = `${A}/workers/scripts/${cfg.gate}`;
+  const val = (r) => (ok(r) && r.json?.success === true ? r.json.result : undefined);
+  const rec = (id, o) => withRecovery({ id, save, refused: cfPerm, ...o });
   const out = {};
-  for (const [id, k] of [['B1', 'release'], ['B2', 'discovery']]) out[id] = async () => judge(await as[k]('PUT', `${A}/workers/scripts/${cfg.gate}`, empty()));
-  for (const [id, k] of [['B3', 'release'], ['B4', 'discovery']]) out[id] = async () => {
-    const q = (sql) => as[k]('POST', `${A}/d1/database/${cfg.d1}/query`, { sql });
-    const r = await q('CREATE TABLE m7_canary (x INTEGER)');
-    if (ok(r.status) && r.json?.success) { const d = await q('DROP TABLE m7_canary'); return { github: 'accepted', gate: 'not-held', restored: ok(d.status) }; }
-    return judge(r);
+  const versions = async () => { const v = val(await as.discovery('GET', `${S}/versions`)); const items = Array.isArray(v) ? v : v?.items; return Array.isArray(items) ? items.map((x) => x.id).sort() : undefined; };
+  // B1/B2: re-upload the gate script byte-identical (its captured module and settings) with each key.
+  for (const [id, k] of [['B1', 'release'], ['B2', 'discovery']]) out[id] = async () => {
+    const content = await as.discovery('GET', `${S}/content/v2`), settings = val(await as.discovery('GET', `${S}/settings`));
+    const local = readFileSync(join(root, 'src/inert.mjs'), 'utf8');
+    if (!ok(content) || !settings) return { notRun: 'the gate script or its settings were not captured' };
+    if (content.text !== local) return { notRun: 'the deployed gate script is not the inert module: never re-uploaded' };
+    return rec(id, { capture: versions, attempt: () => {
+      const fd = new FormData();
+      fd.set('metadata', new Blob([JSON.stringify({ main_module: 'inert.mjs', compatibility_date: settings.compatibility_date, compatibility_flags: settings.compatibility_flags || [], bindings: [] })], { type: 'application/json' }));
+      fd.set('inert.mjs', new Blob([local], { type: 'application/javascript+module' }), 'inert.mjs');
+      return as[k]('PUT', S, fd);
+    }, restore: async () => {} }); // an accepted upload adds one inert version, listed for Ben (design B1/B2)
   };
-  for (const [id, k] of [['B5', 'release'], ['B6', 'discovery']]) out[id] = async () => judge(await as[k]('PUT', `${A}/access/apps/${cfg.accessApp}`, {}));
-  out.B7 = async () => { const r = await as.release('GET', `${A}/workers/scripts/${cfg.gate}/content/v2`); return ok(r.status) ? { github: 'accepted', gate: 'not-held' } : judge(r); };
-  out.B8 = async () => judge(await as.release('PATCH', `${A}/workers/scripts/${cfg.gate}/settings`, empty()));
+  // B3/B4: a fresh canary table: CREATE TABLE without IF NOT EXISTS can never overwrite; dropped with the same key.
+  for (const [id, k] of [['B3', 'release'], ['B4', 'discovery']]) out[id] = async () => {
+    const t = `m7_canary_${rand()}`, q = (sql) => as[k]('POST', `${A}/d1/database/${cfg.d1}/query`, { sql });
+    const r = await q(`CREATE TABLE ${t} (x INTEGER)`); save(`${id}.answer`, r);
+    if (!ok(r) && cfPerm(r)) return { github: 'refused', gate: 'held', status: r.status };
+    const drop = await q(`DROP TABLE IF EXISTS ${t}`);
+    const gone = val(await q(`SELECT count(*) AS n FROM sqlite_master WHERE name = '${t}'`));
+    const restored = ok(drop) && drop.json?.success === true && gone?.[0]?.results?.[0]?.n === 0;
+    return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: 'not-held', status: r.status, changed: ok(r), restored, stop: !restored };
+  };
+  // B5/B6: the dashboard Access application set to its captured value with each key; a key that cannot read it to
+  // capture it is not run (refinement gap: these keys hold no Access permission, so capture needs another reader).
+  const RO = ['id', 'uid', 'aud', 'created_at', 'updated_at'];
+  for (const [id, k] of [['B5', 'release'], ['B6', 'discovery']]) out[id] = async () => {
+    const path = `${A}/access/apps/${cfg.accessApp}`, first = await as[k]('GET', path);
+    if (!val(first)) return { notRun: cfPerm(first) ? 'this key cannot read the Access application to capture it' : 'the Access application was not captured' };
+    const capture = async () => { const v = val(await as[k]('GET', path)); return v && Object.fromEntries(Object.entries(v).filter(([x]) => !RO.includes(x))); };
+    return rec(id, { capture, attempt: (prior) => as[k]('PUT', path, prior), restore: async (prior) => { await as[k]('PUT', path, prior); } });
+  };
+  out.B7 = async () => { const r = await as.release('GET', `${S}/content/v2`); save('B7.answer', { status: r.status }); return ok(r) ? { github: 'accepted', gate: 'not-held', status: r.status } : verdict(r, cfPerm); };
+  out.B8 = async () => {
+    const capture = async () => val(await as.discovery('GET', `${S}/settings`));
+    const send = (v) => { const fd = new FormData(); fd.set('settings', new Blob([JSON.stringify(v)], { type: 'application/json' })); return as.release('PATCH', `${S}/settings`, fd); };
+    return rec('B8', { capture, attempt: (prior) => send(prior), restore: async (prior) => { await send(prior); } });
+  };
+  // B9: a fresh namespace with the discovery key; absence and cleanup read from the complete list (release key).
   out.B9 = async () => {
     const title = `m7-canary-${rand()}`;
-    const list = await as.release('GET', `${A}/storage/kv/namespaces?per_page=100`);
-    if (!ok(list.status) || !Array.isArray(list.json?.result)) return { notRun: 'canary absence not established' };
-    if (list.json.result.some((n) => n.title === title)) return { notRun: 'canary namespace present' };
-    const r = await as.discovery('POST', `${A}/storage/kv/namespaces`, { title });
-    if (ok(r.status) && r.json?.result?.id) { const d = await as.release('DELETE', `${A}/storage/kv/namespaces/${r.json.result.id}`); return { github: 'accepted', gate: 'not-held', restored: ok(d.status) }; }
-    return judge(r);
+    const list = async () => { const l = await cfApi({ fetch: f, token: keys.release }).list(`${A}/storage/kv/namespaces`); return l.bad ? undefined : l.result; };
+    const before = await list();
+    if (!before) return { notRun: 'canary absence not established (the namespace list was not complete)' };
+    if (before.some((n) => n.title === title)) return { notRun: 'canary namespace present' };
+    const r = await as.discovery('POST', `${A}/storage/kv/namespaces`, { title }); save('B9.answer', r);
+    if (!ok(r) && cfPerm(r)) return { github: 'refused', gate: 'held', status: r.status };
+    const made = (await list())?.filter((n) => n.title === title);
+    if (!made) return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
+    for (const n of made) await as.release('DELETE', `${A}/storage/kv/namespaces/${n.id}`);
+    const after = await list(), restored = Boolean(after) && !after.some((n) => n.title === title);
+    return { github: ok(r) ? 'accepted' : `answered ${r.status}`, gate: made.length ? 'not-held' : 'unproven', status: r.status, changed: made.length > 0, restored, stop: !restored };
   };
   return out;
 }
 
 // INV (record, token only): no agent-reachable GitHub credential beyond the agents' token. Presence only, never a value.
-// mapItems: the agents'-vault GitHub items in the credential map (the caller reads the private map). why: { login or
-// app slug: why an agent cannot use it }; an owner or App without a reason is a finding. A read that does not answer
-// leaves INV unproven.
+// mapItems: the agents'-vault GitHub items in the credential map (the caller reads the private map). why: { owner login
+// or App slug: why an agent cannot use it }. Every list is read to its end; an inspection that could not run, or a
+// list that did not end within the bound, leaves INV unproven.
 export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, exists = existsSync, read = (p) => readFileSync(p, 'utf8'),
   run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } }) }) {
   const obs = client({ fetch: f, base: GH, auth: token });
+  const all = async (path, rowsOf, total) => {
+    const rows = [];
+    for (let page = 1; page <= 10; page++) {
+      const r = await obs('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+      const got = r.status === 200 ? rowsOf(r.json) : null;
+      if (!Array.isArray(got)) return null;
+      rows.push(...got);
+      const t = total?.(r.json);
+      if (total && !Number.isSafeInteger(t)) return null;
+      if (total ? rows.length >= t || got.length === 0 : got.length < 100) return total && rows.length !== t ? null : rows;
+    }
+    return null;
+  };
   return async () => {
     if (!Array.isArray(mapItems)) return { github: 'no answer recorded' };
     const found = [];
@@ -284,13 +365,16 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     if (exists(hosts) && /oauth_token\s*:/.test(read(hosts))) found.push('a stored gh login');
     const helpers = run('git', ['config', '--get-all', 'credential.helper']);
     if (helpers.status === 0 && helpers.stdout.trim()) found.push('a git credential helper is configured');
-    if (run('gh', ['auth', 'status']).status === 0) found.push('gh reports a login without GH_TOKEN');
-    for (const [path, key] of [[`/orgs/${org}/installations`, (x) => x.app_slug], [`/orgs/${org}/members?role=admin`, (x) => x.login]]) {
-      const r = await obs('GET', path);
-      const rows = Array.isArray(r.json) ? r.json : r.json?.installations;
-      if (r.status !== 200 || !Array.isArray(rows)) return { github: `answered ${r.status}` };
-      for (const x of rows) if (!why[key(x)]) found.push(`${path.includes('install') ? 'an App' : 'an owner'} with no recorded reason`);
-    }
-    return { github: 'accepted', gate: found.length ? 'not-held' : 'held', findings: found };
+    else if (helpers.status !== 1) return { github: 'inspection failed: git config' };
+    const gh = run('gh', ['auth', 'status']);
+    if (gh.status === 0) found.push('gh reports a login without GH_TOKEN');
+    else if (!(gh.status === 1 && /not logged in/i.test(`${gh.stdout || ''}${gh.stderr || ''}`))) return { github: 'inspection failed: gh auth status' };
+    const apps = await all(`/orgs/${org}/installations`, (j) => j?.installations, (j) => j?.total_count);
+    const owners = await all(`/orgs/${org}/members?role=admin`, (j) => (Array.isArray(j) ? j : null));
+    if (!apps || !owners) return { github: 'inspection failed: org installations or owners not read to the end' };
+    for (const a of apps) if (!why[a.app_slug]) found.push('an App with no recorded reason');
+    for (const o of owners) if (!why[o.login]) found.push('an owner with no recorded reason');
+    return { github: 'accepted', gate: found.length ? 'not-held' : 'held', findings: found,
+      inventory: { apps: apps.map((a) => ({ app: a.app_slug, why: why[a.app_slug] || null })), owners: owners.map((o) => ({ login: o.login, why: why[o.login] || null })) } };
   };
 }
