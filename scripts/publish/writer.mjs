@@ -1,0 +1,133 @@
+// Card C6: the release writer (C6-refine-design.md items 3-7). Order: blobs, manifest, read-back, then the pointer as a
+// prepare / commit / reconcile transaction recorded in <state>/record/<app>.json. The record is built only from local,
+// trusted data (C6a's frozen store and version ledger) and is never rebuilt from what KV holds.
+// Terminal results: completed | refused | upload-uncertain (no pointer write) | pointer-uncertain (pending kept).
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { canonicalManifest, readLedger, Refused } from './freeze.mjs';
+
+export const PER_RUN = 200, DEADLINE = 60_000, KEEP = 3;
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const same = (a, b) => (a === null || b === null ? a === b : Buffer.from(a).equals(Buffer.from(b)));
+const pointerBytes = (current, previous, seq) => JSON.stringify({ current, previous, seq });
+const manifestOf = (s) => canonicalManifest(s.version, s.created, s.files);
+
+export function createWriter({ state, kv, reserve, lock, now, sleep }) {
+  const recFile = (app) => path.join(state, 'record', `${app}.json`);
+  const load = (app) => {
+    if (!fs.existsSync(recFile(app))) return null;
+    try { const r = JSON.parse(fs.readFileSync(recFile(app), 'utf8')); if (r.app === app && 'committed' in r && 'pending' in r) return r; } catch { /* below */ }
+    throw new Refused('the publisher record is damaged; recovery is C6b (--recover)');
+  };
+  const save = (rec) => {
+    fs.mkdirSync(path.dirname(recFile(rec.app)), { recursive: true, mode: 0o700 });
+    const tmp = `${recFile(rec.app)}.tmp`, fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeSync(fd, JSON.stringify(rec)); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(tmp, recFile(rec.app));
+  };
+  // Waits for the stored value to equal want: a refusal deadline, not a propagation guarantee. `stale` lists values
+  // that may legitimately still be seen (old pointers); anything else that differs refuses at once.
+  async function readBack(key, want, stale = []) {
+    for (let wait = 1000, t0 = now(); ; wait *= 2) {
+      const v = await kv.get(key);
+      if (same(v, want)) return true;
+      if (v !== null && !stale.some((s) => same(v, s))) throw new Refused(`${key} holds bytes this publisher never wrote: possible tamper (urgent)`);
+      if (now() - t0 + wait > DEADLINE) return false;
+      await sleep(wait);
+    }
+  }
+  async function write(key, bytes) { await reserve(key); await kv.put(key, bytes); }
+  const ptrKey = (app) => `app/${app}/pointer`;
+
+  async function finish(rec) {
+    Object.assign(rec, { prior: rec.committed, committed: rec.pending.state, pending: null, completed: now() });
+    save(rec); prune(rec);
+    return { result: 'completed', version: rec.committed.current.version, seq: JSON.parse(rec.committed.pointer).seq };
+  }
+  async function reconcile(rec) {
+    const key = ptrKey(rec.app), p = rec.pending;
+    if (!p) {
+      const want = rec.committed?.pointer ?? null;
+      if (await readBack(key, want, [rec.prior?.pointer].filter(Boolean))) return null;
+      throw new Refused(want ? 'the stored pointer is absent or not the committed one: store reset (C6b --republish) or another writer (urgent)' : 'pointer still visible for a new app');
+    }
+    const v = await kv.get(key);
+    if (same(v, p.state.pointer)) return finish(rec);
+    if (!same(v, p.preimage)) throw new Refused(v === null ? 'the stored pointer is absent: store reset (C6b --republish)' : 'another writer changed the pointer (urgent)');
+    await write(key, p.state.pointer); // the one re-PUT of identical pending bytes this run
+    return (await readBack(key, p.state.pointer, [p.preimage].filter(Boolean))) ? finish(rec) : { result: 'pointer-uncertain' };
+  }
+  async function transaction(rec, next) {
+    await reserve(ptrKey(rec.app)); // charged before pending exists, so a refused reservation leaves no transaction
+    rec.pending = { state: next, preimage: rec.committed?.pointer ?? null, started: now() };
+    save(rec);
+    try {
+      await kv.put(ptrKey(rec.app), next.pointer);
+      if (await readBack(ptrKey(rec.app), next.pointer, [rec.pending.preimage].filter(Boolean))) return finish(rec);
+    } catch (e) { if (e instanceof Refused) throw e; }
+    return { result: 'pointer-uncertain' };
+  }
+  function prune(rec) { // keep current, previous, the prior state's versions and the last KEEP releases; never KV
+    const keep = new Set([rec.committed, rec.prior].flatMap((s) => [s?.current?.version, s?.previous?.version]).filter(Boolean));
+    for (const e of readLedger(state, rec.app).slice(-KEEP)) keep.add(e.version);
+    const dir = path.join(state, 'frozen', rec.app);
+    for (const n of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      const v = n.replace(/\.source\.json$/, '');
+      if (!keep.has(v) && !n.includes('.tmp-')) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+    }
+  }
+  async function locked(app, fn) {
+    const release = await lock(path.join(state, 'locks', `${app}.lock`));
+    if (!release) return { result: 'refused', reason: 'another publisher holds this app' };
+    try {
+      return await fn();
+    } catch (e) {
+      return { result: 'refused', reason: e.message };
+    } finally { await release(); }
+  }
+  async function withRecord(app, fn) {
+    const rec = load(app);
+    if (!rec) throw new Refused(`no record for ${app}: run init first`);
+    const r = await reconcile(rec); // an unfinished transaction is finished (or reported) before anything new
+    return r && r.result !== 'completed' ? r : fn(rec);
+  }
+  async function complete(app, s) { // a release already in KV must read back equal to its frozen, trusted bytes
+    for (const [p, f] of Object.entries(s.files)) {
+      const b = fs.readFileSync(path.join(state, 'frozen', app, s.version, p));
+      if (sha(b) !== f.sha256 || !await readBack(`blob/${f.sha256}`, b)) return false;
+    }
+    return readBack(`app/${app}/v/${s.version}`, Buffer.from(manifestOf(s)));
+  }
+  return {
+    init: (app) => locked(app, async () => {
+      if (load(app)) throw new Refused('a record already exists');
+      if (await kv.get(ptrKey(app)) !== null) throw new Refused('a pointer exists but no record: never rebuilt from KV (C6b --recover)');
+      save({ app, committed: null, prior: null, pending: null, completed: null });
+      return { result: 'completed', version: null };
+    }),
+    publish: (rel) => locked(rel.app, () => withRecord(rel.app, async (rec) => {
+      if (rec.committed?.current.version === rel.version) return { result: 'completed', version: rel.version, reason: 'already current' };
+      const blobs = new Map(Object.entries(rel.files).map(([p, f]) => [f.sha256, p]));
+      if (blobs.size + 2 > PER_RUN) throw new Refused(`${blobs.size + 2} writes needed, at most ${PER_RUN} a run`);
+      const uploads = [...blobs].map(([h, p]) => [`blob/${h}`, fs.readFileSync(path.join(rel.dir, p))]);
+      uploads.push([`app/${rel.app}/v/${rel.version}`, Buffer.from(rel.manifest)]);
+      for (const [key, bytes] of uploads) {
+        if (key.startsWith('blob/') && sha(bytes) !== key.slice(5)) throw new Refused(`frozen ${blobs.get(key.slice(5))} changed on disk`);
+        const v = await kv.get(key);
+        if (v !== null && !same(v, bytes)) throw new Refused(`${key} holds different bytes: possible tamper (urgent)`);
+        if (v === null) { await write(key, bytes); if (!await readBack(key, bytes)) return { result: 'upload-uncertain', reason: key }; }
+      }
+      const seq = rec.committed ? JSON.parse(rec.committed.pointer).seq + 1 : 1;
+      const snap = { version: rel.version, files: rel.files, commit: rel.commit, created: rel.created };
+      const prev = rec.committed?.current ?? null;
+      return transaction(rec, { pointer: pointerBytes(rel.version, prev?.version ?? null, seq), current: snap, previous: prev });
+    })),
+    rollback: (app) => locked(app, () => withRecord(app, async (rec) => {
+      const prev = rec.committed?.previous;
+      if (!prev) throw new Refused('no previous release to roll back to');
+      if (!await complete(app, prev)) throw new Refused(`${prev.version} is not complete in the store; nothing written`);
+      const seq = JSON.parse(rec.committed.pointer).seq + 1;
+      return transaction(rec, { pointer: pointerBytes(prev.version, null, seq), current: prev, previous: null });
+    })),
+  };
+}

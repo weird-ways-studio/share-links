@@ -133,7 +133,7 @@ test('git children never inherit the caller environment beyond PATH, HOME and LA
 test('the command line refuses with exit 2 and prints no stack', () => {
   const cli = path.join(import.meta.dirname, '../scripts/publish.mjs');
   const cfg = path.join(root, 'cfg.json');
-  fs.writeFileSync(cfg, JSON.stringify({ state, apps: { hello: { repo, outDir: 'dist' } } }));
+  fs.writeFileSync(cfg, JSON.stringify({ state, apps: { hello: { repo, outDir: 'dist' } } }), { mode: 0o600 });
   const go = (...a) => { try { return { code: 0, out: execFileSync('node', [cli, ...a], { env: { ...childEnv(), SHARE_PUBLISH_CONFIG: cfg }, stdio: 'pipe' }).toString() }; } catch (e) { return { code: e.status, out: `${e.stdout}${e.stderr}` }; } };
   let r = go('freeze', 'hello', '1');
   assert.equal(r.code, 2); assert.match(r.out, /^REFUSED: tag share\/hello\/1 is not on origin/);

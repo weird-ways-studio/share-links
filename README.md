@@ -41,6 +41,13 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
   ledger, and runs the eligibility check (`scripts/publish/eligible.mjs`: a usefulness check and tripwire for plan
   2.10, not a security control). Nothing is uploaded; the writer is C6. Config and state live outside the repository.
   Refinement: branch `refine/c6`, `docs/reviews/C6-refine-design.md`.
+- `scripts/publish/writer.mjs`, `scripts/publish/kv.mjs`, `scripts/publish/ledger.mjs` -- card C6 (Brain task
+  6753bda2): the release writer. `init <app>`, `publish <app> <version>` and `rollback <app>` upload blobs, then the
+  manifest, read them back, then switch the pointer through a prepare / commit / reconcile transaction recorded in
+  the c-box state (never rebuilt from KV); the KV wrapper has GET and PUT only; a shared write ledger keeps this
+  publisher's daily budget and per-key spacing; locks are `flock(1)` children released when the publisher dies. The
+  release key comes from `SHARE_RELEASE_TOKEN` and is removed from the environment first. Fixtures only so far: the
+  first live publish is card C7.
 - `src/inert.mjs` -- card C2: the inert Worker both Workers run until C7.
 - `scripts/history-scan.mjs` (`npm run scan-history -- refs/heads/main refs/heads/c2`) -- card C2: fails on any
   personal identity, email, secret, denied studio identifier or id shape in everything a push of those refs
