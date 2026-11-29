@@ -89,6 +89,7 @@ const CASES = {
   'the gate without the unique-member-name refusal': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('unique member names')).join('\n'); }),
   'the gate running Python without isolation': mutate((o) => { steps(o)[5].run = steps(o)[5].run.replace('python3 -I -S -c', 'python3 -c'); }),
   'the gate whose duplicate check never fails': mutate((o) => { steps(o)[5].run = steps(o)[5].run.replace('!= len(p): sys.exit(1)', '!= len(p): pass'); }),
+  'the gate accepting NaN and Infinity': mutate((o) => { steps(o)[5].run = steps(o)[5].run.replace(', parse_constant=constant', ''); }),
   'the gate without the compare shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('the comparison since the anchor has an unexpected shape')).join('\n'); }),
   'the gate without the pulls-list shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('the pull requests of $c have an unexpected shape')).join('\n'); }),
   'the gate without the pull-request shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('pull request $num has an unexpected shape')).join('\n'); }),

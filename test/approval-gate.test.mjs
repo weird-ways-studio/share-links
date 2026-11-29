@@ -194,6 +194,17 @@ const REFUSALS = {
   'a review that both requests changes and approves': () => { const x = m3({ reviews: [{ user: { login: BEN }, state: 'CHANGES_REQUESTED', commit_id: id(103) }] });
     const raw = JSON.stringify(x.reviews).replace('"state":"CHANGES_REQUESTED"', '"state":"CHANGES_REQUESTED","state":"APPROVED"');
     return [[x, m2], { override: { [`/repos/${REPO}/pulls/3/reviews?per_page=100`]: Buffer.from(raw) } }]; },
+  // Hardening with r4's fix (these were already refused further on; now refused at the first read): an answer that is
+  // not strict JSON -- NaN, Infinity, a lone surrogate, two values -- never reaches jq.
+  'a comparison whose total is NaN': () => { const c = [m3(), m2];
+    const raw = JSON.stringify({ status: 'ahead', total_commits: 2, commits: c.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) }).replace('"total_commits":2', '"total_commits":NaN');
+    return [c, { compare: Buffer.from(raw) }]; },
+  'a pull request number of Infinity': () => { const x = m3(); const raw = JSON.stringify([x.pr]).replace('"number":3', '"number":Infinity');
+    return [[x, m2], { override: { [`/repos/${REPO}/commits/${x.sha}/pulls?per_page=100`]: Buffer.from(raw) } }]; },
+  'a merger login with a lone surrogate': () => { const x = m3(); const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${BEN}"}`, `"merged_by":{"login":"${BEN}\\ud800"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'two JSON values in one answer': () => { const x = m3(); const raw = JSON.stringify(x.pr) + JSON.stringify(x.pr);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
   'the pull request targets another branch': () => [[m3({ baseRef: 'dev' }), m2]],
