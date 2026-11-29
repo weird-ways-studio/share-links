@@ -122,6 +122,7 @@ const REFUSALS = {
   'no pull request for the merge': () => [[m3({ pulls: [] }), m2]],
   'a review of unexpected shape (an empty entry)': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, {}] }), m2]],
   'reviews answered as an object (not a list) holding a valid approval': () => [[m3({ reviews: { x: { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) } } }), m2]],
+  'an empty object as the whole reviews answer on the workflow-only path': () => [[benWorkflow(3, m2.sha, { reviews: {} }), m2]],
   'an empty review entry on the workflow-only path': () => [[benWorkflow(3, m2.sha, { reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(103) }, {}] }), m2]],
   'a review with no commit id': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED' }] }), m2]],
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
