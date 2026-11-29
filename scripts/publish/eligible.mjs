@@ -9,6 +9,7 @@ const TEXT = /\.(html|js|mjs|css|json|svg|txt)$/;
 const NAMESPACES = ['http://www.w3.org/2000/svg', 'http://www.w3.org/1999/xlink', 'http://www.w3.org/1999/xhtml',
   'http://www.w3.org/XML/1998/namespace'];
 const URL_RE = /\b(?:https?|wss?):\/\/[^\s"'`<>()\\]*/gi;
+const PROTO_REL = /["'`(=]\s*(\/\/[A-Za-z0-9-]+\.[A-Za-z0-9.-]+)/g; // a quoted or url()'d //host anywhere in a text file
 const REFUSED = [['service worker', /navigator\s*\.\s*serviceWorker/], ['importScripts', /\bimportScripts\b/],
   ['new Worker', /\bnew\s+(?:Shared)?Worker\b/], ['SharedWorker', /\bSharedWorker\b/], ['WebSocket', /\bWebSocket\b/],
   ['EventSource', /\bEventSource\b/], ['RTCPeerConnection', /\bRTCPeerConnection\b/], ['sendBeacon', /\bsendBeacon\b/],
@@ -65,6 +66,7 @@ export function eligibility(files, { sizeCap = SIZE_CAP } = {}) {
     for (const u of text.match(URL_RE) || []) {
       if (!NAMESPACES.includes(u)) reasons.push(`${path}: outside URL "${u.slice(0, 80)}"`);
     }
+    for (const m of text.matchAll(PROTO_REL)) reasons.push(`${path}: protocol-relative reference "${m[1].slice(0, 80)}" (outside the app)`);
     for (const [name, re] of REFUSED) if (re.test(text)) reasons.push(`${path}: uses ${name}`);
     for (const [kind, re] of REFS) {
       for (const m of text.matchAll(re)) {

@@ -88,6 +88,15 @@ test('refused: a frozen copy altered on disk', () => {
   fs.writeFileSync(path.join(state, 'frozen/hello/1/app.js'), 'document.title = "hello"');
   fs.writeFileSync(path.join(state, 'frozen/hello/1/planted.js'), 'x');
   refuses(() => run('1'), /different bytes or source/);
+  fs.rmSync(path.join(state, 'frozen/hello/1/planted.js'));
+  run('1'); // restored: accepted again
+  const outside = path.join(root, 'same-bytes.js');
+  fs.writeFileSync(outside, 'document.title = "hello"');
+  fs.rmSync(path.join(state, 'frozen/hello/1/app.js'));
+  fs.symlinkSync(outside, path.join(state, 'frozen/hello/1/app.js')); // identical bytes today, a symlink all the same
+  refuses(() => run('1'), /different bytes or source/);
+  fs.writeFileSync(path.join(state, 'frozen/hello/1/pad.js'), 'x'); // a planted file making the regular-file count match
+  refuses(() => run('1'), /different bytes or source/);
 });
 
 test('refused: an ineligible release, with its reasons, and nothing frozen or recorded', () => {

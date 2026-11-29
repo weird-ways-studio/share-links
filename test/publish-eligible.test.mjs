@@ -66,6 +66,9 @@ test('references must be relative and stay inside the bundle', () => {
   refused({ ...ok, 'index.html': '<img srcset="ok.png 1x, /big.png 2x">', 'ok.png': '', 'big.png': '' }, /"\/big\.png" is root-relative/);
   refused({ ...ok, 'index.html': '<a href="javascript:alert(1)">x</a>' }, /has a scheme/);
   refused({ ...ok, 'index.html': '<img src=//cdn.test/x.png>' }, /protocol-relative/);
+  refused({ ...ok, 'a.js': 'fetch("//cdn.test/x")' }, /a\.js: protocol-relative reference "\/\/cdn\.test/);
+  refused({ ...ok, 'a.js': 'const u = `//evil.example.com/beacon`' }, /protocol-relative reference/);
+  assert.equal(eligibility(bundle({ ...ok, 'a.js': '// a comment naming example.com\nconst x = 1; // and another' })).ok, true);
   // allowed: fragments, data: URIs, query strings on in-bundle files, a sub-directory index, method calls named import
   assert.equal(eligibility(bundle({ ...ok, 'index.html': '<a href="#top"></a><img src="data:image/png;base64,AA"><link href="s.css?v=1"><a href="sub/">s</a>',
     'sub/index.html': '', 'a.js': 'loader.import("x"); const e="k"; f(`vocals/${e}.wav`)' })).ok, true);

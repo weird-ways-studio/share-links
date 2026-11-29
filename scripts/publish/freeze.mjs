@@ -63,8 +63,9 @@ export function freeze({ app, version, repo, outDir, state, sizeCap }) {
   const dir = path.join(state, 'frozen', app, version), src = path.join(state, 'frozen', app, `${version}.source.json`);
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
   if (fs.existsSync(dir)) {
-    const held = fs.readdirSync(dir, { recursive: true }).filter((p) => fs.statSync(path.join(dir, p)).isFile());
-    const same = fs.existsSync(src) && fs.readFileSync(src, 'utf8') === JSON.stringify(id) && held.length === files.size
+    const kinds = fs.readdirSync(dir, { recursive: true }).map((p) => [p, fs.lstatSync(path.join(dir, p))]);
+    const held = kinds.filter(([, st]) => st.isFile()), odd = kinds.some(([, st]) => !st.isFile() && !st.isDirectory());
+    const same = !odd && fs.existsSync(src) && fs.readFileSync(src, 'utf8') === JSON.stringify(id) && held.length === files.size
       && [...files].every(([p, b]) => fs.existsSync(path.join(dir, p)) && fs.readFileSync(path.join(dir, p)).equals(b));
     if (!same) refuse(`a frozen copy of ${version} exists with different bytes or source`);
   } else {
