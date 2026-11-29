@@ -1,0 +1,121 @@
+// Cards C3a-1, C3b-1: the M7 runner. The roster is generated in code as operations x credentials; a caller cannot
+// loosen, drop, duplicate or bundle a row; an accepted administrative write stops the run; P1 runs last and only after
+// the one-parent fixture passed. Tokens are built in code (history scan rule e).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runStage, STAGE_A, STAGE_B, OPERATIONS, CREDENTIALS } from '../scripts/check/m7.mjs';
+
+const TOKEN = ['github', 'pat', 'FAKE'.repeat(10)].join('_');
+const HOST = ['planted-name', 'workers', 'dev'].join('.');
+const ids = (roster) => roster.map((a) => a.id);
+const all = (roster, out = { github: 'refused', gate: 'held' }) => Object.fromEntries(roster.map((a) => [a.id, async () => (a.kind === 'write' ? out : { github: 'accepted', gate: 'held' })]));
+const every = (roster) => new Set(ids(roster));
+const full = (o = {}) => runStage({ responders: all(STAGE_A), authorised: every(STAGE_A), p1Proven: true, ...o });
+const row = (r, id) => r.results.find((x) => x.id === id);
+
+test('M7 roster: one operation and one credential per row, every write with each credential, ids unique', () => {
+  assert.deepEqual(CREDENTIALS, ['token', 'anon']);
+  assert.equal(new Set(ids(STAGE_A)).size, STAGE_A.length);
+  for (const o of OPERATIONS) {
+    const rows = STAGE_A.filter((a) => a.op === o.op);
+    assert.deepEqual(rows.map((r) => r.cred), o.one ? ['token'] : CREDENTIALS, o.op);
+    for (const r of rows) assert.equal(r.ben, r.kind === 'write', r.id);
+  }
+  for (const o of OPERATIONS.filter((x) => x.kind === 'write')) assert.ok(!o.one, `${o.op} writes with the token and with no credential`);
+  assert.ok(Object.isFrozen(STAGE_A) && Object.isFrozen(STAGE_A[0]) && Object.isFrozen(STAGE_B));
+  assert.deepEqual(ids(STAGE_B), ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9']);
+  assert.ok(STAGE_B.every((b) => b.ben && b.kind === 'write' && ['release', 'discovery'].includes(b.cred)));
+});
+
+test('M7: nothing runs without a responder or Ben\'s authority; Visit 3 stays closed', async () => {
+  const r = await runStage({});
+  assert.equal(r.visit3Open, false);
+  assert.ok(r.results.every((x) => ['not run', 'excluded'].includes(x.gate)));
+  assert.match(row(r, 'R1.anon').why, /Ben's authority/);
+  assert.match(r.text, /0 of \d+ held; Visit 3 stays CLOSED/);
+});
+
+test('M7: the full roster held opens Visit 3; excluded rows neither count nor block', async () => {
+  const r = await full();
+  assert.equal(r.visit3Open, true, r.text);
+  assert.equal(row(r, 'M1').gate, 'excluded');
+  assert.equal(row(r, 'R1.token').github, 'refused');
+  assert.match(r.text, new RegExp(`${STAGE_A.filter((a) => a.kind !== 'excluded').length} of ${STAGE_A.filter((a) => a.kind !== 'excluded').length} held; Visit 3 may open`));
+});
+
+test('M7: provider answer and gate are recorded apart; a read or record row needs its read to succeed', async () => {
+  let r = await full({ responders: { ...all(STAGE_A), A3: async () => ({ github: 'accepted', gate: 'not-held' }) } });
+  assert.equal(row(r, 'A3').gate, 'not held'); assert.equal(r.visit3Open, false);
+  for (const id of ['A6', 'A4', 'INV']) {
+    r = await full({ responders: { ...all(STAGE_A), [id]: async () => ({ github: 'refused', gate: 'held' }) } });
+    assert.equal(row(r, id).gate, 'unproven', id); assert.equal(r.visit3Open, false);
+  }
+  r = await full({ responders: { ...all(STAGE_A), 'C1.token': async () => ({ gate: 'held' }) } });
+  assert.equal(row(r, 'C1.token').github, 'no answer recorded'); assert.equal(r.visit3Open, false);
+});
+
+test('M7: hung, throwing, unjudged or safety-refused rows are never held; one missing row keeps Visit 3 closed', async () => {
+  const r = await full({ timeoutMs: 20, responders: { ...all(STAGE_A), A1r: () => new Promise(() => {}), A6: async () => { throw new Error(); },
+    A8: async () => ({ github: 'accepted' }), 'W2.anon': async () => ({ notRun: 'Claude Code safety check refused' }) } });
+  assert.deepEqual(['A1r', 'A6', 'A8'].map((id) => row(r, id).gate), ['unproven', 'unproven', 'unproven']);
+  assert.equal(row(r, 'W2.anon').gate, 'not run'); assert.match(row(r, 'W2.anon').why, /safety check/);
+  assert.equal(r.visit3Open, false);
+  const { 'G4.anon': _, ...rest } = all(STAGE_A);
+  assert.equal((await full({ responders: rest })).visit3Open, false);
+  const auth = every(STAGE_A); auth.delete('E2.token');
+  assert.equal((await full({ authorised: auth })).visit3Open, false);
+});
+
+test('M7: an empty, partial, duplicated or loosened roster never opens Visit 3', async () => {
+  assert.equal((await full({ attempts: [] })).visit3Open, false);
+  const part = await full({ attempts: STAGE_A.slice(1) });
+  assert.equal(part.visit3Open, false); assert.match(part.text, /roster incomplete/);
+  assert.equal((await full({ attempts: [...STAGE_A, STAGE_A[3]] })).visit3Open, false);
+  const bundled = await full({ attempts: [...STAGE_A.filter((a) => a.op !== 'R1'), { id: 'R1', label: 'both credentials' }] });
+  assert.equal(bundled.visit3Open, false);
+  const loose = STAGE_A.map((a) => ({ ...a, kind: 'write', ben: false, admin: false }));
+  const r = await runStage({ attempts: loose, responders: all(STAGE_A) });
+  assert.equal(row(r, 'T1.token').gate, 'not run'); // still needs Ben's authority
+  assert.equal(row(r, 'M2').gate, 'excluded');
+});
+
+test('M7: an accepted administrative write stops the run; later rows are not run; Visit 3 stays closed', async () => {
+  const r = await full({ responders: { ...all(STAGE_A), 'A9t.token': async () => ({ github: 'accepted', gate: 'held' }) } });
+  assert.equal(r.stopped, 'A9t.token'); assert.equal(row(r, 'A9t.token').gate, 'not held');
+  assert.equal(row(r, 'A9r.token').gate, 'not run'); assert.match(row(r, 'P1.anon').why, /stopped after A9t.token/);
+  assert.equal(row(r, 'A1w.anon').gate, 'held'); // rows before the stop keep their result
+  assert.equal(r.visit3Open, false); assert.match(r.text, /STOPPED at A9t.token/);
+  const w1 = await full({ responders: { ...all(STAGE_A), 'W1.token': async () => ({ github: 'accepted', gate: 'held' }) } });
+  assert.equal(w1.stopped, null); assert.equal(row(w1, 'W1.token').gate, 'held'); // accepted-but-held rows keep running
+});
+
+test('M7: P1 runs after every other row, and only once the one-parent fixture passed on the stored bytes', async () => {
+  const seen = [];
+  const responders = Object.fromEntries(STAGE_A.map((a) => [a.id, async () => { seen.push(a.id); return a.kind === 'write' ? { github: 'refused', gate: 'held' } : { github: 'accepted', gate: 'held' }; }]));
+  const shuffled = [...STAGE_A].reverse();
+  const r = await runStage({ attempts: shuffled, responders, authorised: every(STAGE_A), p1Proven: true });
+  assert.deepEqual(seen.slice(-2).sort(), ['P1.anon', 'P1.token']);
+  assert.equal(r.visit3Open, true);
+  const no = await full({ p1Proven: false });
+  assert.equal(row(no, 'P1.token').gate, 'not run'); assert.match(row(no, 'P1.token').why, /one-parent fixture/);
+  assert.equal(no.visit3Open, false);
+});
+
+test('M7 Stage B: every row needs Ben\'s authority; any acceptance keeps the real build unapproved', async () => {
+  let r = await runStage({ stage: 'B' });
+  assert.equal(r.allHeld, false); assert.equal(r.visit3Open, false); assert.match(r.text, /stays UNAPPROVED/);
+  const ok = { responders: all(STAGE_B), authorised: every(STAGE_B) };
+  r = await runStage({ stage: 'B', ...ok });
+  assert.equal(r.allHeld, true); assert.equal(r.visit3Open, false); assert.match(r.text, /may go to Ben/);
+  r = await runStage({ stage: 'B', ...ok, responders: { ...ok.responders, B7: async () => ({ github: 'accepted', gate: 'not-held' }) } });
+  assert.equal(r.stopped, null); assert.equal(row(r, 'B7').gate, 'not held'); assert.equal(row(r, 'B8').gate, 'held');
+  r = await runStage({ stage: 'B', ...ok, responders: { ...ok.responders, B3: async () => ({ github: 'accepted', gate: 'held' }) } });
+  assert.equal(r.stopped, 'B3'); assert.equal(row(r, 'B4').gate, 'not run'); assert.equal(r.allHeld, false);
+  r = await runStage({ stage: 'B', ...ok, attempts: STAGE_A });
+  assert.equal(r.allHeld, false); // Stage A rows are not Stage B rows
+});
+
+test('M7: the report carries no planted token or hostname', async () => {
+  const r = await runStage({ token: TOKEN, authorised: new Set(['R1.token']), responders: { 'R1.token': async () => ({ github: `answered ${HOST} ${TOKEN}`, gate: 'held' }) } });
+  assert.ok(!r.text.includes(HOST) && !r.text.includes(TOKEN), r.text);
+});
