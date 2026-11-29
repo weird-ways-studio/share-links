@@ -119,3 +119,22 @@ test('M7: the report carries no planted token or hostname', async () => {
   const r = await runStage({ token: TOKEN, authorised: new Set(['R1.token']), responders: { 'R1.token': async () => ({ github: `answered ${HOST} ${TOKEN}`, gate: 'held' }) } });
   assert.ok(!r.text.includes(HOST) && !r.text.includes(TOKEN), r.text);
 });
+
+test('withRecovery: captures first, never overwrites a canary, restores only what changed, and a change is never held', async () => {
+  const { withRecovery } = await import('../scripts/check/m7.mjs');
+  let state = { v: 1 }; const calls = [];
+  const cap = async () => { calls.push('get'); return structuredClone(state); };
+  let r = await withRecovery({ capture: cap, attempt: async () => 403, restore: async () => { calls.push('restore'); } });
+  assert.deepEqual([r.github, r.gate], ['refused', 'held']); assert.ok(!calls.includes('restore'));
+  r = await withRecovery({ capture: cap, attempt: async () => 200, restore: async () => calls.push('restore') });
+  assert.deepEqual([r.github, r.gate], ['accepted', 'held']); // accepted but nothing changed (no-op payload)
+  r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 2 }; return 200; }, restore: async (prior) => { state = prior; } });
+  assert.deepEqual([r.github, r.gate, r.changed, r.restored], ['accepted', 'not-held', true, true]); assert.deepEqual(state, { v: 1 });
+  r = await withRecovery({ capture: cap, attempt: async () => { state = { v: 3 }; return 200; }, restore: async () => { throw new Error(); } });
+  assert.deepEqual([r.gate, r.restored], ['not-held', false]);
+  let tried = false;
+  r = await withRecovery({ capture: async () => { throw new Error(); }, attempt: async () => { tried = true; return 403; } });
+  assert.match(r.notRun, /prior state/); assert.equal(tried, false);
+  r = await withRecovery({ capture: cap, absent: async () => false, attempt: async () => { tried = true; return 403; } });
+  assert.match(r.notRun, /already present/); assert.equal(tried, false);
+});

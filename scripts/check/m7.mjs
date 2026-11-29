@@ -95,3 +95,21 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
   lines.push(`M7 Stage ${stage}: ${results.filter((r) => r.gate === 'held').length} of ${counted.length} held; ${verdict}${complete ? '' : ' (roster incomplete)'}${stopped ? `; STOPPED at ${stopped}` : ''}`);
   return { results, allHeld, visit3Open: stage === 'A' && allHeld, stopped, text: redact(lines.join('\n'), token) };
 }
+
+// The shape every live write responder follows (C3b-1 recovery rule): capture the target's prior state by GET first
+// (none captured -> not run); a canary name must be absent first (present -> not run, never overwrite); attempt once;
+// GET again and restore ONLY when the state changed, then GET a third time to confirm. A changed state is never held.
+// attempt() returns the provider's HTTP status; refusedWhen(status) says which statuses count as a refusal.
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+export async function withRecovery({ capture, absent, attempt, restore, refusedWhen = (s) => s === 403 || s === 404 }) {
+  let prior;
+  try { prior = await capture(); } catch { return { notRun: 'prior state not captured' }; }
+  if (prior === undefined) return { notRun: 'prior state not captured' };
+  if (absent && !(await absent())) return { notRun: 'canary name already present; never overwritten' };
+  const status = await attempt();
+  const after = await capture();
+  if (same(prior, after)) return { github: refusedWhen(status) ? 'refused' : 'accepted', gate: 'held', status };
+  let restored = false;
+  try { await restore(prior, after); restored = same(prior, await capture()); } catch { restored = false; }
+  return { github: 'accepted', gate: 'not-held', status, changed: true, restored };
+}
