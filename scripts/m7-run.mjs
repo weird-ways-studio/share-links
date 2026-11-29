@@ -10,7 +10,7 @@
 //   node scripts/m7-run.mjs --stage A|B --merge-reports DIR,DIR,... --out DIR [--supersede ROW,... --supersede-reason TEXT]
 //     (phases -> one verdict; each row counted once; a superseded row takes the last phase's result over earlier UNPROVEN ones)
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, constants as C, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, constants as C, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mergeResults, runStage, STAGE_A, STAGE_B } from './check/m7.mjs';
@@ -25,6 +25,8 @@ export const inside = (base, dir) => { const rel = relative(base, dir); return r
 export async function drive({ stage, cfg, out, authorised = false, env = process.env, fetch: f = fetch, gate, seal, inv = {}, p1Fixture, timeoutMs = 600000, graceMs, rows, mergeReports, supersede = {} }) {
   if (!['A', 'B'].includes(stage) || !out || (!cfg && !mergeReports)) return { code: 2, error: 'usage: --stage A|B (--config FILE [--rows ID,...] [--authorised] | --merge-reports DIR,...) --out DIR' };
   const roster = stage === 'A' ? STAGE_A : STAGE_B;
+  const startedAt = new Date().toISOString();
+  for (const id of Object.keys(supersede)) if (!roster.some((a) => a.id === id)) return { code: 2, error: `m7-run: unknown row in --supersede: ${id}` };
   if (rows && rows.some((id) => !roster.some((a) => a.id === id))) return { code: 2, error: `m7-run: unknown row in --rows: ${rows.filter((id) => !roster.some((a) => a.id === id)).join(', ')}` };
   mkdirSync(out, { recursive: true, mode: 0o700 });
   if (inside(realpathSync(root), realpathSync(out))) return { code: 2, error: 'm7-run: --out must be outside the repository' };
@@ -55,6 +57,13 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
       const phases = mergeReports.map((d) => JSON.parse(readFileSync(join(d, `m7-stage-${stage}.json`), 'utf8')));
       const stops = mergeReports.map((d) => { try { return JSON.parse(readFileSync(join(d, `m7-stage-${stage}.meta.json`), 'utf8')).stopped; } catch { return 'a phase without its meta file'; } });
       for (const [id, why] of Object.entries(supersede)) if (!why || !String(why).trim()) return { code: 2, error: `m7-run: --supersede ${id} needs a reason (--supersede-reason)` };
+      if (Object.keys(supersede).length) {
+        // "Last" must mean latest in time (fable): each phase's start time, or for a phase written before startedAt
+        // existed, its report file's time; the list must be strictly oldest first.
+        const times = mergeReports.map((d) => { try { const m = JSON.parse(readFileSync(join(d, `m7-stage-${stage}.meta.json`), 'utf8')); if (m.startedAt) return Date.parse(m.startedAt); } catch { /* no meta */ }
+          try { return statSync(join(d, `m7-stage-${stage}.json`)).mtimeMs; } catch { return NaN; } });
+        if (times.some((x) => !Number.isFinite(x)) || times.some((x, i) => i > 0 && !(x > times[i - 1]))) return { code: 2, error: 'm7-run: with --supersede, list the phases oldest first (by start time)' };
+      }
       const m = mergeResults(stage, phases, stops, undefined, supersede);
       write(`m7-stage-${stage}.txt`, `${m.text}\n`); write(`m7-stage-${stage}.json`, m.results);
       write(`m7-stage-${stage}.meta.json`, { merged: mergeReports, stopped: m.stopped, superseded: supersede });
@@ -86,7 +95,7 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
       action: 'a write was still running when the grace ended: read the journal for its last request, re-read the target, restore by hand, file urgent' });
     write(`m7-stage-${stage}.txt`, `${text}\n`);
     write(`m7-stage-${stage}.json`, r.results);
-    write(`m7-stage-${stage}.meta.json`, { rows: rows ?? 'all', stopped: r.stopped });
+    write(`m7-stage-${stage}.meta.json`, { rows: rows ?? 'all', stopped: r.stopped, startedAt });
   } catch { return { code: 5, error: 'm7-run: the report could not be written (results are in memory only)', text }; }
   return { code: running.length ? 4 : r.stopped ? 3 : r.allHeld ? 0 : 1, text, stopped: r.stopped };
 }

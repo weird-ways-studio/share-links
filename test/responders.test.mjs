@@ -778,3 +778,22 @@ test('m7-run --merge-reports with --supersede needs a reason and records it in t
   assert.deepEqual(JSON.parse(readFileSync(`${om}/m7-stage-A.meta.json`, 'utf8')).superseded, { A6: 'test reason' });
   assert.equal(typeof m.code, 'number');
 });
+
+test('supersede: phases must be listed oldest first (start time, else the report file time); unknown or single-result ids are refused', async () => {
+  const { utimesSync } = await import('node:fs');
+  const base = { github: cfg, inv: { mapItems: ['one'] } }, env = { GH_TOKEN: TOKEN, HOME: '/h' };
+  const common = { seal: () => null, p1Fixture: async () => false, timeoutMs: 5000, inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) } };
+  const exits = { [cfg.a6[0].sha]: 0, [cfg.a6[1].sha]: 1 };
+  const older = mkdtempSync(`${tmpdir()}/m7-o-`), newer = mkdtempSync(`${tmpdir()}/m7-n-`), om = mkdtempSync(`${tmpdir()}/m7-om-`);
+  await drive({ stage: 'A', cfg: base, out: older, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async (s) => ({ status: exits[s], out: '' }) }); // held, older
+  await new Promise((r) => setTimeout(r, 20));
+  await drive({ stage: 'A', cfg: base, out: newer, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async () => ({ status: 22, out: '' }) }); // unproven, newer
+  const wrongOrder = await drive({ stage: 'A', mergeReports: [newer, older], out: om, supersede: { A6: 'r' } });
+  assert.match(wrongOrder.error || '', /oldest first/); // an older held listed last must not win
+  const meta = JSON.parse(readFileSync(`${older}/m7-stage-A.meta.json`, 'utf8')); assert.ok(meta.startedAt);
+  assert.match((await drive({ stage: 'A', mergeReports: [older, newer], out: om, supersede: { NOPE: 'r' } })).error || '', /unknown row/);
+  // a phase without startedAt (written before this change) is ordered by its report file's time
+  writeFileSync(`${older}/m7-stage-A.meta.json`, JSON.stringify({ rows: ['A6'], stopped: null }));
+  utimesSync(`${older}/m7-stage-A.json`, new Date(Date.now() + 60000), new Date(Date.now() + 60000));
+  assert.match((await drive({ stage: 'A', mergeReports: [older, newer], out: om, supersede: { A6: 'r' } })).error || '', /oldest first/);
+});

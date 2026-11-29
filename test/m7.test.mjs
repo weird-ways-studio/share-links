@@ -232,3 +232,12 @@ test('merge --supersede: a later phase replaces an earlier UNPROVEN result for a
   assert.equal(m2.results.find((r) => r.id === 'T1.token').gate, 'unproven'); assert.match(m2.results.find((r) => r.id === 'T1.token').why, /not held earlier/);
   assert.throws(() => mergeResults('A', [p1.results, p4.results], [], undefined, { 'T1.token': '' }), /reason/);
 });
+
+test('supersede refuses an earlier unproven that hides a late or unrestored write', async () => {
+  const { mergeResults } = await import('../scripts/check/m7.mjs');
+  const writes = new Set(STAGE_A.filter((a) => a.ben).map((a) => a.id));
+  const p4 = await runStage({ attempts: [{ id: 'T1.token' }], responders: all(STAGE_A), authorised: writes });
+  const p1 = await runStage({ responders: { ...all(STAGE_A), 'T1.token': async () => ({ github: 'answered 500', gate: 'unproven', restored: false }) }, authorised: writes, p1Proven: true });
+  const m = mergeResults('A', [p1.results, p4.results], [], undefined, { 'T1.token': 'r' });
+  assert.equal(m.results.find((r) => r.id === 'T1.token').gate, 'unproven');
+});

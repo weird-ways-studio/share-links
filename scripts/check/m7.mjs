@@ -172,8 +172,9 @@ export function mergeResults(stage, phases, stoppedList = [], token, supersede =
     const hits = ran.length ? ran : all.slice(0, 1);
     if (Object.hasOwn(supersede, a.id) && hits.length > 1) {
       const earlier = hits.slice(0, -1), last = hits[hits.length - 1];
-      if (earlier.every((h) => h.gate === 'unproven')) return { ...last, why: `${last.why ? `${last.why}; ` : ''}superseded: ${supersede[a.id]} (earlier: ${earlier.map((h) => h.github).join(' / ')})` };
-      return { id: a.id, label: a.label, github: hits.map((h) => h.github).join(' / '), gate: 'unproven', why: 'supersede refused: the row was held or not held earlier, not only unproven' };
+      // Only a plain 'unproven' may be replaced: never one hiding a late result or an unrestored change.
+      if (earlier.every((h) => h.gate === 'unproven' && h.late === undefined && h.evidence?.restored !== false)) return { ...last, why: `${last.why ? `${last.why}; ` : ''}superseded: ${supersede[a.id]} (earlier: ${earlier.map((h) => h.github).join(' / ')})` };
+      return { id: a.id, label: a.label, github: hits.map((h) => h.github).join(' / '), gate: 'unproven', why: 'supersede refused: the row was held or not held earlier, or its unproven result hid a late or unrestored write' };
     }
     if (a.kind === 'excluded') return hits[0] ?? { id: a.id, label: a.label, github: 'not attempted', gate: 'excluded' };
     if (hits.length === 1) return hits[0];
