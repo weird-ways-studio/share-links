@@ -16,7 +16,6 @@ export const STAGING = 'deploy/workflow/deploy.yml';
 export const LIVE = '.github/workflows/deploy.yml';
 export const PINNED = {
   'actions/checkout': '11bd71901bbe5b1630ceea73d27597364c9af683', // v4.2.2
-  'actions/setup-node': '49933ea5288caeca8642d1e84afbd3f7d6820020', // v4.4.0
 };
 export const DEPLOY_SET = ['/package.json', '/package-lock.json', '/src/*.mjs', `/${LIVE}`, `/${STAGING}`];
 export const VARS = ['CF_ACCOUNT_ID', 'GATE_WORKER_NAME', 'DASHBOARD_WORKER_NAME'];
@@ -29,6 +28,8 @@ const GATE_LINES = [
   'test "$(jq -r .status <<<"$chain")" = ahead || fail "main is not a descendant of the anchor $anchor"',
   'while [ "$c" != "$anchor" ]; do',
   '  [ "$merger" = "$owner" ] || fail "$c (pull request $num) was merged by $merger, not $owner"',
+  // Every review must have the expected shape: an odd entry ({}) refuses rather than being skipped (Codex, 2026-11-29).
+  '  test "$(jq -r \'all(.[]; (.user.login | type) == "string" and (.state | type) == "string" and (.commit_id | type) == "string")\' <<<"$reviews")" = true || fail "pull request $num has a review of unexpected shape"',
 ];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));
@@ -79,7 +80,11 @@ export function checkWorkflow(text) {
     p.push('step 2 must refuse another ref, a commit that is not the tip, links, files outside the deploy set and a differing workflow');
   if (!pins?.run?.includes('sha256sum --check --strict') || !/ package\.json /.test(pins.run) || !/ package-lock\.json /.test(pins.run))
     p.push('step 3 must pin package.json and package-lock.json by sha256');
-  if (node?.uses?.split('@')[0] !== 'actions/setup-node' || !same(node.with, { 'node-version': '22.23.4' })) p.push('step 4 must be setup-node 22.23.4 only');
+  // Step 4 takes Node 22 (at least 22.5) from the runner's tool cache: no setup-node, no download (Codex review of the
+  // live workflow, 2026-11-29: setup-node fetched node-versions and nodejs.org on a cache miss).
+  const nr = node?.run || '';
+  if (node?.uses !== undefined || !nr.includes('/opt/hostedtoolcache/node/22.') || !nr.includes('older than 22.5') || !nr.includes('GITHUB_PATH')
+    || /\b(curl|wget|http|npx|npm)\b/.test(nr)) p.push("step 4 must take Node 22 (at least 22.5) from the runner's tool cache, with no download");
   if (install?.run !== 'npm ci --ignore-scripts --no-audit --no-fund') p.push('step 5 must be npm ci --ignore-scripts');
   if (!same(configs?.env, Object.fromEntries(VARS.map((v) => [v, `\${{ vars.${v} }}`]))) || !configs.run.includes('jq -n'))
     p.push('step 7 must map exactly the three inert inputs from vars and write the configs with jq');

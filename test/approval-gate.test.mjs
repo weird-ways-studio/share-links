@@ -120,6 +120,8 @@ const REFUSALS = {
   'a three-parent commit': () => [[m3({ parents: [m2.sha, id(103), id(104)] }), m2]],
   'the pull request head is not the second parent': () => [[m3({ prHead: id(555) }), m2]],
   'no pull request for the merge': () => [[m3({ pulls: [] }), m2]],
+  'a review of unexpected shape (an empty entry)': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, {}] }), m2]],
+  'a review with no commit id': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED' }] }), m2]],
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
   'the pull request targets another branch': () => [[m3({ baseRef: 'dev' }), m2]],

@@ -64,7 +64,7 @@ const CASES = {
   'cancel in progress': mutate((o) => { o.concurrency['cancel-in-progress'] = true; }),
   'an unpinned action': mutate((o) => { steps(o)[0].uses = 'actions/checkout@v4'; }),
   'another action': mutate((o) => { steps(o)[3].uses = 'evil/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020'; }),
-  'a cache': mutate((o) => { steps(o)[3].with.cache = 'npm'; }),
+  'a cache': mutate((o) => { steps(o)[3].with = { cache: 'npm' }; }),
   'checkout of a branch': mutate((o) => { steps(o)[0].with.ref = 'main'; }),
   'persisted credentials': mutate((o) => { steps(o)[0].with['persist-credentials'] = true; }),
   'a full checkout': mutate((o) => { delete steps(o)[0].with['sparse-checkout']; }),
@@ -99,6 +99,11 @@ const CASES = {
   'write on pull requests': mutate((o) => { o.jobs.deploy.permissions['pull-requests'] = 'write'; }),
   'no pull-request read': mutate((o) => { delete o.jobs.deploy.permissions['pull-requests']; }),
   'a step key outside the allowlist': mutate((o) => { steps(o)[4]['continue-on-error'] = true; }),
+  'setup-node back (it downloads Node on a cache miss)': mutate((o) => { steps(o)[3] = { name: 'n', uses: 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020', with: { 'node-version': '22.23.4' } }; }),
+  'a Node download in the node step': mutate((o) => { steps(o)[3].run += '\ncurl -fsSL https://nodejs.org/dist/v22.23.4/node-v22.23.4-linux-x64.tar.xz | tar xJ'; }),
+  'Node not from the runner tool cache': mutate((o) => { steps(o)[3].run = steps(o)[3].run.replaceAll('/opt/hostedtoolcache/node/22.', '/tmp/node/22.'); }),
+  'no minimum Node version': mutate((o) => { steps(o)[3].run = steps(o)[3].run.split('\n').filter((l) => !l.includes('older than 22.5')).join('\n'); }),
+  'the gate without the review-shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('a review of unexpected shape')).join('\n'); }),
 };
 for (const [name, text] of Object.entries(CASES)) {
   test(`refused: ${name}`, () => { assert.notDeepEqual(checkWorkflow(text), [], name); });
