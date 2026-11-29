@@ -174,11 +174,12 @@ test('app names: an invalid registry name is returned as invalid; display names 
   const t = setup();
   t.registry.db.exec("INSERT INTO apps (app) VALUES ('<img src=x onerror=alert(1)>'), ('kit')");
   const put = t.labels.db.prepare("INSERT INTO app_names (app, name, state, claim, created_at) VALUES (?, ?, ?, 'c', 1)");
-  put.run('beat-em', 'Beat-em <b>2</b>', 'applied'); put.run('hello', 'Hello', 'pending'); put.run('kit', 'Kit x', 'applied');
+  // C5b: a fresh pending name is applied on load, so a void one stands in for 'not applied'.
+  put.run('beat-em', 'Beat-em <b>2</b>', 'applied'); put.run('hello', 'Hello', 'void'); put.run('kit', 'Kit x', 'applied');
   put.run('<img src=x>', 'Bad', 'applied');
   const o = await t.view();
   assert.deepEqual(o.apps, [{ app: null, invalid: true }, { app: 'beat-em', name: 'Beat-em <b>2</b>', active: 0 },
-    { app: 'hello', name: null, active: 0 }, { app: 'kit', name: null, active: 0 }]);
+    { app: 'hello', name: null, active: 0, note: 'not_confirmed' }, { app: 'kit', name: null, active: 0 }]);
   assert.deepEqual((await t.view('<img src=x onerror=alert(1)>')).links, [], 'an invalid app asked for lists nothing');
 });
 

@@ -7,6 +7,11 @@
 //   pending entries. Cancels are tombstoned; pauses carry their sequence so a stale one changes nothing.
 // Renew is not offered (decisions 5713a8d9 and 737e70f6: when a link runs out, Ben makes a new one).
 // Design: docs/reviews/C4-refine-design.md 3.1.
+// Card C5b: register an app (design share-links refine/c5 C5-refine-design.md v4 outcome 4). The authorization batch
+// upserts the app's display name into app_names as 'pending' (one row, new or existing: re-registering renames and
+// re-applies); then the registry's apps insert (idempotent); then 'applied'. Every load re-applies pending ones younger
+// than 10 minutes and voids older ones (a void is not undone in the registry: registering grants nothing until a link
+// is made). An applied name whose app a restore removed is never re-registered by a load; that is Ben's tap.
 import { mintToken, hashToken } from './token.mjs';
 
 const NOW = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
@@ -16,7 +21,7 @@ export const MINT_STALE_MS = 10 * 60_000;
 const DAY = 86_400_000;
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
 // A private label: 1-60 characters, not only spaces, no control or line-separator characters.
-const goodLabel = (l) => typeof l === 'string' && l.trim() !== '' && l.length <= 60 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(l);
+const goodLabel = (l, max = 60) => typeof l === 'string' && l.trim() !== '' && l.length <= max && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(l);
 export const endOf = (now, days) => (Math.floor(now / DAY) + days) * DAY; // the UTC midnight `days` after today
 
 const journalStmt = (db, c, from) => db.prepare(`INSERT INTO journal (kind, token_hash, app, value, claim, created_at)
@@ -44,6 +49,19 @@ export const LINK_ACTIONS = {
       journalStmt(db, c, `SELECT 'cancel', token_hash, app, 1, ?, ${NOW} FROM labels WHERE id = ? AND state = 'shown'`)
         .bind(c.claim, f.link, ...c.params)] }),
     apply: (env, r) => confirmed(env, r.claim),
+  },
+  register: {
+    fields: ['app', 'name'],
+    valid: (f) => APP.test(f.app) && goodLabel(f.name, 40),
+    completion: (db, c, f) => ({ effect: 0, confirm: confirmIn(db, 'app_names', c), statements: [
+      db.prepare(`INSERT INTO app_names (app, name, state, claim, created_at) SELECT ?, ?, 'pending', ?, ${NOW} WHERE ${c.sql}
+        ON CONFLICT (app) DO UPDATE SET name = excluded.name, state = 'pending', claim = excluded.claim, created_at = excluded.created_at`)
+        .bind(f.app, f.name, c.claim, ...c.params)] }),
+    apply: async (env, r) => {
+      await applyPending(env);
+      const n = await env.LABELS.prepare('SELECT state FROM app_names WHERE claim = ?').bind(r.claim).first();
+      return { ok: true, confirmed: n?.state === 'applied' };
+    },
   },
   pause: { fields: [], completion: (db, c) => pauseCompletion(db, c, 1), apply: (env, r) => confirmed(env, r.claim) },
   unpause: { fields: [], completion: (db, c) => pauseCompletion(db, c, 0), apply: (env, r) => confirmed(env, r.claim) },
@@ -87,6 +105,13 @@ export async function applyPending({ LABELS: db, REGISTRY: reg }) {
     ]);
   }
   let left = 0;
+  try { // registrations (card C5b); a failure here never stops the cancels and pauses below
+    await db.prepare(`UPDATE app_names SET state = 'void' WHERE state = 'pending' AND created_at < ${NOW} - ?`).bind(MINT_STALE_MS).run();
+    for (const a of (await db.prepare("SELECT app, claim FROM app_names WHERE state = 'pending'").all()).results) {
+      await reg.prepare('INSERT INTO apps (app) VALUES (?) ON CONFLICT DO NOTHING').bind(a.app).run();
+      await db.prepare("UPDATE app_names SET state = 'applied' WHERE app = ? AND claim = ? AND state = 'pending'").bind(a.app, a.claim).run();
+    }
+  } catch { left++; }
   for (const e of (await db.prepare("SELECT * FROM journal WHERE state = 'pending' ORDER BY seq").all()).results) {
     try {
       if (e.kind === 'cancel') {

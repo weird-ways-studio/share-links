@@ -54,10 +54,13 @@ export function client(attrs, attrOk) {
     if (r.ok && !r.pause_confirmed) out.push(el('div', { cls: 'banner' }, `${r.paused ? 'Pause' : 'Un-pause'} saved, not confirmed yet. It retries each time you open this page.`));
     else if (r.ok && r.paused) out.push(el('div', { cls: 'banner' }, 'Everything is paused. Friends see "not available".', btn('full quiet', 'Un-pause', pause)));
     out.push(el('p', { cls: 'sub' }, 'Tap an app to see its links.'));
-    for (const a of r.apps || []) out.push(a.invalid ? el('div', { cls: 'app' }, el('div', { cls: 'nm' }, el('b', {}, 'Invalid app name'))) : el('div', { cls: 'app' },
-      el('div', { cls: 'nm', on: () => links(a.app) }, el('b', {}, a.name || a.app), el('small', {}, a.active === null ? 'Link count unavailable'
-        : a.active ? `${a.active} active link${a.active > 1 ? 's' : ''}` : 'No links yet')),
-      btn('pill', 'New link', () => newLink(a.app))));
+    const again = { missing: 'Not in the link list (restored?) -- register again', not_confirmed: 'Registration not confirmed -- register again' };
+    for (const a of r.apps || []) out.push(a.invalid ? el('div', { cls: 'app' }, el('div', { cls: 'nm' }, el('b', {}, 'Invalid app name')))
+      : a.gone ? el('div', { cls: 'app' }, el('div', { cls: 'nm' }, el('b', {}, a.name || a.app), el('small', {}, again[a.gone]))) // C5b
+        : el('div', { cls: 'app' },
+          el('div', { cls: 'nm', on: () => links(a.app) }, el('b', {}, a.name || a.app), el('small', {}, a.note ? again[a.note] : a.active === null ? 'Link count unavailable'
+            : a.active ? `${a.active} active link${a.active > 1 ? 's' : ''}` : 'No links yet')),
+          btn('pill', 'New link', () => newLink(a.app))));
     main().replaceChildren(...out);
   }
 
@@ -118,7 +121,23 @@ export function client(attrs, attrOk) {
     const [kind, ...f] = JSON.parse(action);
     if (kind === 'mint') return `Make a ${f[0]} link for ${f[1]}, ${f[2]} days`;
     if (kind === 'cancel') return `Cancel the link for ${(data.links.find((l) => l.id === f[0]) || {}).label || 'this person'}`;
-    return kind === 'pause' ? 'Pause every link' : 'Un-pause every link';
+    if (kind === 'register') return (data.apps || []).some((a) => a.app === f[0] && !a.gone) ? `Rename ${f[0]} to ${f[1]}` : `Register ${f[0]} as ${f[1]}`;
+    if (kind === 'pause') return 'Pause every link';
+    if (kind === 'unpause') return 'Un-pause every link';
+    return action; // a kind this page does not know: show exactly what is being signed
+  }
+
+  // Card C5b: register an app (mockup v2 sheet). The server checks both fields before any challenge.
+  function register() {
+    const short = el('input', { id: 'short', maxlength: '40', autocomplete: 'off' }), name = el('input', { id: 'name', maxlength: '40', autocomplete: 'off' });
+    const after = (r) => show(r.ok && r.confirmed ? center('✓', 'Registered', 'It is in your list. Make a link from Apps.')
+      : r.ok ? center('…', 'Not confirmed yet', 'Saved; it retries each time you open Apps.')
+        : r.status === 403 ? center('!', 'Nothing changed', failText(r.why)) : center('?', 'Not sure it was saved', 'Open Apps to check.'),
+    btn('full quiet', 'Back to apps', home));
+    show(top(lnk('‹ Apps', home)), el('h1', {}, 'Register an app'), el('p', { cls: 'sub' }, 'Adds a finished static app to your list.'),
+      el('label', { for: 'short' }, 'Short name'), short, el('label', { for: 'name' }, 'Name'), name,
+      el('p', { cls: 'note' }, 'Short name: the app\'s published name, lowercase letters, digits and dashes. Name: what you see here.'),
+      btn('full', 'Register', () => sign('register', { app: short.value.trim(), name: name.value.trim() }, after, register)));
   }
 
   // Ask the server for a challenge over this exact action, show the action in plain words, then sign it.
@@ -225,6 +244,7 @@ export function client(attrs, attrOk) {
     const item = (cls, text, on) => el('div', { cls, on: () => { menu(false); on(); } }, text, el('i', {}, '›'));
     m.replaceChildren(el('div', { cls: 'mi' }, el('span', { cls: 'mt' }, 'Menu'), lnk('Close', () => menu(false))),
       item('more lost', 'Lost your phone?', () => enroll('recover')), item('more', data.paused ? 'Un-pause everything' : 'Pause everything', pause),
+      item('more', 'Register an app', register),
       item('more', 'Passkey setup', () => enroll('add')), item('more', 'What do these mean?', mean),
       el('p', { cls: 'note' }, `Passkeys: ${pk.count}${pk.last ? `, last changed ${day(pk.last)}` : ''}`));
     m.hidden = false;

@@ -224,6 +224,43 @@ test('Chromium, light and dark: every flow with a virtual passkey', { skip: proc
       await page.getByRole('button', { name: 'Use Face ID' }).click();
       await see(page, 'Un-paused');
       await page.getByRole('button', { name: 'Done' }).click();
+      // Card C5b: register an app, then rename one; the confirm sheet names exactly what is signed.
+      await page.locator('#main').getByText('Menu', { exact: true }).click();
+      await page.getByText('Register an app').click();
+      await see(page, 'Adds a finished static app to your list.'); await shot('register');
+      await page.locator('#short').fill('Bad App'); await page.locator('#name').fill('Bad');
+      await page.getByRole('button', { name: 'Register' }).click();
+      await see(page, 'That did not work'); // refused before any challenge
+      await page.locator('#short').fill('kit'); await page.locator('#name').fill(HOSTILE);
+      await page.getByRole('button', { name: 'Register' }).click();
+      await see(page, `Register kit as ${HOSTILE}`); await shot('register-confirm');
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'Registered'); await shot('registered');
+      await page.getByRole('button', { name: 'Back to apps' }).click();
+      await see(page, 'Tap an app'); await see(page, HOSTILE);
+      assert.equal(await page.locator('#main b').filter({ hasText: HOSTILE }).count(), 1, 'the new name is text');
+      assert.equal(await page.locator('#main img').count(), 0);
+      await page.locator('#main').getByText('Menu', { exact: true }).click();
+      await page.getByText('Register an app').click();
+      await page.locator('#short').fill('hello'); await page.locator('#name').fill('Hello again');
+      await page.getByRole('button', { name: 'Register' }).click();
+      await see(page, 'Rename hello to Hello again');
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'Registered');
+      await page.getByRole('button', { name: 'Back to apps' }).click();
+      await see(page, 'Hello again');
+      // A kind the page does not know: the confirm sheet shows exactly what would be signed.
+      await page.route('**/api/challenge', (route) => route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ ok: true, id: 'x', action: '["mystery",1]', options: { challenge: 'AAAA', allowCredentials: [] } }) }));
+      await page.locator('.app', { hasText: HOSTILE }).getByRole('button', { name: 'New link' }).click(); // kit, by its new name
+      await page.locator('#who').fill('Anyone');
+      await page.getByRole('button', { name: 'Make link' }).click();
+      await see(page, '["mystery",1]');
+      await page.unroute('**/api/challenge');
+      await page.getByRole('button', { name: 'Not now' }).click();
+      await page.locator('#main').getByText('Close', { exact: true }).click();
+      await page.getByText('‹ Apps').click();
+      assert.deepEqual(s.registry.db.prepare('SELECT app FROM apps ORDER BY app').all().map((r) => r.app), ['beat-em', 'hello', 'kit']);
       // Lost phone: recovery replaces the passkey.
       await page.locator('#main').getByText('Menu', { exact: true }).click();
       await page.getByText('Lost your phone?').click();
@@ -244,7 +281,8 @@ test('Chromium, light and dark: every flow with a virtual passkey', { skip: proc
       // aborted make-link reply and the deliberate refused one.
       assert.deepEqual(errors.map((e) => e.replace(/net::\S+/, 'net').replace(/status of \d+.*/, 'status')).sort(), [
         'console: Failed to load resource: net', 'console: Failed to load resource: the server responded with a status',
-        'console: Failed to load resource: the server responded with a status'].sort());
+        'console: Failed to load resource: the server responded with a status',
+        'console: Failed to load resource: the server responded with a status'].sort()); // C5b: the refused bad short name (400)
     } finally { await browser.close(); s.srv.close(); }
   }
 });
@@ -298,8 +336,13 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
         await page.unroute('**/api/overview');
       }
       await shot('home-load-failed');
+      // Card C5b: a name whose app a restore removed, and one that never landed.
+      const nm = s.labels.db.prepare("INSERT INTO app_names (app, name, state, claim, created_at) VALUES (?, ?, ?, 'c', ?)");
+      nm.run('zed', 'Zed', 'applied', 1); nm.run('old', 'Old', 'void', 1);
       await page.reload();
       await see(page, 'Tap an app'); await shot('home');
+      await see(page, 'Not in the link list (restored?) -- register again'); await see(page, 'Registration not confirmed -- register again');
+      assert.ok(!(await text(page)).includes('Old'), 'a void name is never shown');
       assert.ok((await text(page)).includes('4 active links'), 'the missing link is not counted');
       assert.equal(await page.locator('#main b').filter({ hasText: HELLO }).count(), 1, 'a hostile display name is text');
       assert.ok(!(await text(page)).includes('Planted'), 'a hostile app_names.app is never shown');

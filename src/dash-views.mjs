@@ -66,8 +66,8 @@ export async function overview(env, app, now) {
   const registered = (await env.REGISTRY.prepare('SELECT app FROM apps ORDER BY app').all()).results.map((a) => a.app);
   let names = new Map(); // display names are decoration: if they cannot be read, short names show
   try {
-    names = new Map((await db.prepare("SELECT app, name FROM app_names WHERE state = 'applied'").all()).results
-      .filter((n) => typeof n.app === 'string' && APP.test(n.app) && goodName(n.name)).map((n) => [n.app, n.name]));
+    names = new Map((await db.prepare('SELECT app, name, state FROM app_names').all()).results
+      .filter((n) => typeof n.app === 'string' && APP.test(n.app) && goodName(n.name)).map((n) => [n.app, n]));
   } catch { /* short names */ }
   const rows = (await db.prepare(`SELECT l.id, l.app, l.label, l.expires_at, l.created_at, l.token_hash,
     (SELECT j.state FROM journal j WHERE j.kind = 'cancel' AND j.token_hash = l.token_hash ORDER BY j.seq DESC LIMIT 1) AS cancel,
@@ -87,10 +87,15 @@ export async function overview(env, app, now) {
   const counted = mine.filter((l) => l.link_id !== null);
   const st = await readStats(env, counted);
   const pk = await db.prepare('SELECT count(*) AS count, max(created_at) AS last FROM passkeys').first();
+  const shown = (a) => (names.get(a)?.state === 'applied' ? names.get(a).name : null); // only an applied name is shown
   return { ok: true, paused: pause?.value === 1, passkeys: { count: pk.count, last: pk.last }, pause_confirmed: !pause || pause.state === 'applied',
-    apps: registered.map((a) => (typeof a === 'string' && APP.test(a)
-      ? { app: a, name: names.get(a) ?? null, active: ids === null ? null : rows.filter((l) => l.app === a && l.state === 'active').length }
+    apps: [...registered.map((a) => (typeof a === 'string' && APP.test(a)
+      ? { app: a, name: shown(a), active: ids === null ? null : rows.filter((l) => l.app === a && l.state === 'active').length,
+        ...(['pending', 'void'].includes(names.get(a)?.state) ? { note: 'not_confirmed' } : {}) }
       : { app: null, invalid: true })),
+    // Card C5b: a name with no registry row -- removed by a restore ('applied') or never landed -- is listed, never re-added.
+    ...[...names.values()].filter((n) => !registered.includes(n.app))
+      .map((n) => ({ app: n.app, name: shown(n.app), gone: n.state === 'applied' ? 'missing' : 'not_confirmed' }))],
     links: mine.map((l) => ({ id: l.id, app: l.app, label: l.label, expires_at: l.expires_at, state: l.state,
       cancelled_at: l.state === 'cancelled' ? l.cancel_at : null,
       stats: st && l.link_id !== null ? statsOf(l, st.counts.filter((c) => c.link_id === l.link_id), st.gaps, now) : null })) };
