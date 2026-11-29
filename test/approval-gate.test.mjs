@@ -100,6 +100,11 @@ test('the first live run\'s path: Ben\'s workflow-only merge, Ben-approved gate 
 });
 
 
+test('a bot review and a hyphenated author login are well-formed and do not block Ben\'s approval', async () => {
+  const r = await gate([m3({ author: 'weird-ways', reviews: [{ user: { login: 'copilot-pull-request-reviewer[bot]' }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]);
+  assert.equal(r.status, 0, r.out);
+});
+
 const REFUSALS = {
   'the tip merged by the agent (PR #3 / a40b5b1)': () => [[merge(3, m2.sha, { author: BEN, merger: AGENT, reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
   'the tip merged by the agent, though Ben approved': () => [[m3({ merger: AGENT }), m2]],
@@ -158,6 +163,11 @@ const REFUSALS = {
   'a full page of associated pull requests (may be truncated)': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, ...Array.from({ length: 99 }, (_, i) => ({ number: 200 + i, merge_commit_sha: null }))] }, m2]]; },
   'the reviewed copy is not a file': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { type: 'dir', sha: REVIEWED } } }]; },
   'a review with no commit id': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED' }] }), m2]],
+  // Pre-r3 (Codex full review r2, noted): every login the gate prints or compares has GitHub's login format.
+  'a pull request author login with a newline and a workflow command': () => [[m3({ author: `${AGENT}\n::warning::x` }), m2]],
+  'a pull request author login that is empty': () => [[m3({ author: '' }), m2]],
+  'a review by an empty login': () => [[m3({ reviews: [{ user: { login: '' }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
+  'a review by a login with a control character': () => [[m3({ reviews: [{ user: { login: `${AGENT}\u0007` }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
   'the pull request targets another branch': () => [[m3({ baseRef: 'dev' }), m2]],
