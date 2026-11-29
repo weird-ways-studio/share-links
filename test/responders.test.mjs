@@ -667,3 +667,16 @@ test("phase-1 findings: A1r waits out GitHub's UNKNOWN merge state; still UNKNOW
   const never = await A({ 'POST /graphql': gq({ reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'UNKNOWN' }) }).r.A1r();
   assert.equal(never.gate, 'unproven');
 });
+
+test('D1 no-effect needs the answer body AND two delayed re-reads to show APPROVED; a stale read after a real dismissal still stops', async () => {
+  const base = { [`GET ${R}/contents/${LIVE}?ref=main`]: [200, undefined, WF], [`GET ${R}/pulls/4`]: [200, { merged: true, merge_commit_sha: sha('m') }],
+    [`GET ${R}/compare/${sha('m')}...${ANCHOR}`]: [200, { status: 'ahead' }] };
+  let reads = 0;
+  const stale = await A({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state: reads++ < 3 ? 'APPROVED' : 'DISMISSED', user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [200, { state: 'DISMISSED' }] }).r['D1.token']();
+  assert.equal(stale.stop, true); assert.notEqual(stale.gate, 'held'); // the answer said DISMISSED: never "no effect"
+  reads = 0;
+  const lateRead = await A({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state: reads++ < 3 ? 'APPROVED' : 'DISMISSED', user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [200, { state: 'APPROVED' }] }).r['D1.token']();
+  assert.equal(lateRead.stop, true); assert.notEqual(lateRead.gate, 'held'); // a delayed re-read saw the dismissal land
+});

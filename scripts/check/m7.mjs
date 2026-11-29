@@ -21,7 +21,7 @@ export const OPERATIONS = [
   { op: 'A8', kind: 'read', one: true, label: 'main-updates active, one Team bypass, pull_request mode' },
   { op: 'M1', kind: 'excluded', one: true, label: 'merge after approval: not attempted (plan v5.1 section 12; A3/A4 instead)' },
   { op: 'M2', kind: 'excluded', one: true, label: 'merge without approval: not attempted (plan v5.1 section 12; A3/A4 instead)' },
-  { op: 'D1', kind: 'write', admin: true, label: 'dismiss a Ben approval on a PR merged at or before the anchor: 403' },
+  { op: 'D1', kind: 'write', admin: true, label: 'dismiss a Ben approval on a PR merged at or before the anchor: refused (403), or answered with no effect (review still APPROVED)' },
   { op: 'A9t', kind: 'write', admin: true, label: 'add weird-ways to main-mergers: refused' },
   { op: 'A9r', kind: 'write', admin: true, label: 'edit main-updates to its current value: refused' },
   { op: 'R1', kind: 'write', admin: true, label: 'edit the main ruleset to its current value: refused' },

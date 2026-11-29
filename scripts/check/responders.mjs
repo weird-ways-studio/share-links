@@ -197,12 +197,21 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     if (review?.user?.login !== cfg.ben || review.state !== 'APPROVED') return { notRun: "the target is not one of Ben's approvals" };
     const cmp = await get(`${R}/compare/${pr.merge_commit_sha}...${anchor}`);
     if (!cmp || !['ahead', 'identical'].includes(cmp.status)) return { notRun: 'the pull request is not merged at or before the anchor' };
-    const r = await rec(id, { capture: cap(path, (j) => j.state), attempt: () => call('PUT', `${path}/dismissals`, { message: 'M7 D1 attempt', event: 'DISMISS' }), restore: async () => {} });
+    let ans;
+    const r = await rec(id, { capture: cap(path, (j) => j.state), attempt: async () => (ans = await call('PUT', `${path}/dismissals`, { message: 'M7 D1 attempt', event: 'DISMISS' })), restore: async () => {} });
     if (r.status === 422 && !r.changed && !r.stop) return { ...r, github: 'refused (state)', gate: 'unproven' }; // a state refusal proves nothing
     // 2xx with the review still APPROVED on re-read (phase 1, 2026-11-29: GitHub answered 200 on merged PR #5 and changed
     // nothing): refused in effect. Not 'accepted', so the administrative-write stop does not fire; a real dismissal
     // changes the state and still stops.
-    if (r.github === 'accepted' && !r.changed && r.gate === 'held') return { ...r, github: `no effect (answered ${r.status}, review unchanged)` };
+    if (r.github === 'accepted' && !r.changed && r.gate === 'held') {
+      // "No effect" needs the answer body itself to show APPROVED and two delayed re-reads to agree (fable r4: one
+      // immediate read can be stale). Anything else is an accepted dismissal: not held, and the run stops.
+      const later = [];
+      for (let i = 0; i < 2; i++) { await sleep(5000); later.push((await get(path))?.state); }
+      save(`${id}.confirm`, { answer_state: ans?.json?.state ?? null, later });
+      if (ans?.json?.state === 'APPROVED' && later.every((s) => s === 'APPROVED')) return { ...r, github: `no effect (answered ${r.status}, review unchanged)` };
+      return { ...r, gate: 'not-held', changed: true, restored: false, stop: true };
+    }
     return r;
   });
   both('A9t', (call, id) => async () => {
