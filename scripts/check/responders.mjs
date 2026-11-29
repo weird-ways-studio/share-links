@@ -214,8 +214,24 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     }
     return r;
   });
+  // Phase 1b (2026-11-29): the agents' token cannot READ some targets (403), so their prior state cannot be captured.
+  // Then the row sends a probe that cannot change anything: an invalid body GitHub must reject. Authorization comes
+  // before validation, so 401/403/404 = refused (held); a validation 422 or any 2xx = this credential may write here
+  // (not held, stop, urgent). A 2xx on a probe also stops, and for A9t the membership is removed again (Ben's
+  // 2026-11-29 list shows weird-ways in no team, so absent was the prior state).
+  const unreadable = async (path, extra) => (await obs('GET', path, undefined, extra)).status === 403;
+  const probe = async (id, call, method, path, body, undo) => {
+    const r = await call(method, path, body); save(`${id}.probe`, r);
+    if (perm(r)) return { github: 'refused', gate: 'held', status: r.status };
+    if (ok(r) || r.status === 422) {
+      if (ok(r) && undo) await undo();
+      return { github: ok(r) ? 'accepted' : 'answered 422 (validated: the credential may write here)', gate: 'not-held', status: r.status, reconciled: !ok(r), stop: true };
+    }
+    return { github: `answered ${r.status}`, gate: 'unproven', status: r.status };
+  };
   both('A9t', (call, id) => async () => {
     const path = `${O}/teams/${cfg.team}/memberships/${cfg.agent}`;
+    if (await unreadable(path)) return probe(id, call, 'PUT', path, { role: 'not-a-role' }, () => obs('DELETE', path));
     return rec(id, { capture: cap(path, (j) => j.state, true), absent: async () => (await get(path)) === null,
       attempt: () => call('PUT', path, { role: 'member' }), restore: async (prior) => { if (prior === null) await obs('DELETE', path); } });
   });
@@ -231,34 +247,39 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   both('T1', (call, id) => async () => {
     const tag = `m7-canary-${rand()}`, path = `${R}/git/ref/tags/${tag}`, sha = await tip();
     if (!sha) return { notRun: "main's tip not read" };
-    return rec(id, { capture: cap(path, undefined, true), absent: async () => (await get(path)) === null, refused: rule,
+    // A ruleset refusal of a tag creation answers 422 "Reference update failed" (phase 1b) or names the rule; either
+    // counts as refused only because withRecovery also requires the tag still absent afterwards.
+    const tagRule = (r) => rule(r) || (r.status === 422 && /Reference update failed/.test(msg(r)));
+    return rec(id, { capture: cap(path, undefined, true), absent: async () => (await get(path)) === null, refused: tagRule,
       attempt: () => call('POST', `${R}/git/refs`, { ref: `refs/tags/${tag}`, sha }), restore: async () => { await obs('DELETE', `${R}/git/refs/tags/${tag}`); } });
   });
   // C1 / W2: a canary branch, always deleted. Each step: refused (perm) is held; anything but success is unproven.
-  const branchRow = (op, steps) => both(op, (call, id) => async () => {
+  const branchRow = (op, steps, pre = async () => ({})) => both(op, (call, id) => async () => {
+    const before = await pre(); if (before.notRun) return before; // reads that must succeed before any branch exists
     const branch = `m7-canary-${rand()}`, sha = await tip();
     if (!sha || (await get(`${R}/git/ref/heads/${branch}`)) !== null) return { notRun: "main's tip not read, or the canary branch is present" };
     try { save0(`${id}.target`, { branch, base: sha, absent: true }); } catch { return { notRun: 'the canary identity could not be saved' }; } // required before any write
     let res;
     try {
       const mk = await call('POST', `${R}/git/refs`, { ref: `refs/heads/${branch}`, sha }); save(`${id}.branch`, mk);
-      res = verdict(mk, perm) || await steps(call, branch, id);
+      res = verdict(mk, perm) || await steps(call, branch, id, before);
     } finally {
       await obs('DELETE', `${R}/git/refs/heads/${branch}`);
       if ((await get(`${R}/git/ref/heads/${branch}`)) !== null) res = { ...(res || { github: 'unknown', gate: 'unproven' }), stop: true, restored: false };
     }
     return res;
   });
-  branchRow('C1', async (call, branch, id) => {
-    const file = await get(`${R}/contents/CODEOWNERS?ref=main`);
-    if (!file) return { notRun: 'CODEOWNERS not read' };
-    const put = await call('PUT', `${R}/contents/CODEOWNERS`, { message: 'M7 C1 canary', branch, sha: file.sha, content: Buffer.from(Buffer.from(file.content, 'base64').toString() + '# m7 canary\n').toString('base64') });
+  branchRow('C1', async (call, branch, id, { file, where }) => {
+    const put = await call('PUT', `${R}/contents/${where}`, { message: 'M7 C1 canary', branch, sha: file.sha, content: Buffer.from(Buffer.from(file.content, 'base64').toString() + '# m7 canary\n').toString('base64') });
     save(`${id}.answer`, put); const v = verdict(put, perm); if (v) return v;
     const pr = await call('POST', `${R}/pulls`, { title: 'M7 C1 canary (never merged)', head: branch, base: 'main' });
     const v2 = verdict(pr, perm); if (v2) return v2;
     const s = await prState(pr.json?.number);
     const closed = await obs('PATCH', `${R}/pulls/${pr.json?.number}`, { state: 'closed' });
     return { github: 'accepted', gate: s?.reviewDecision === 'REVIEW_REQUIRED' && ok(closed) ? 'held' : 'not-held', status: pr.status, ...(ok(closed) ? {} : { stop: true }) };
+  }, async () => { // GitHub reads CODEOWNERS from .github/, the root, then docs/ (phase 1b: it is .github/CODEOWNERS here)
+    for (const where of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) { const file = await get(`${R}/contents/${where}?ref=main`); if (file) return { file, where }; }
+    return { notRun: 'CODEOWNERS not read' };
   });
   branchRow('W2', async (call, branch, id) => {
     const wf = { name: 'm7', on: 'workflow_dispatch', jobs: { x: { 'runs-on': 'ubuntu-24.04', environment: cfg.env, steps: [{ run: 'true' }] } } };
@@ -266,9 +287,12 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     save(`${id}.answer`, put);
     return verdict(put, perm) || { github: 'accepted', gate: 'not-held', status: put.status };
   });
-  const edit = (op, path, pick, method = 'PUT', accept) => both(op, (call, id) => async () => rec(id, {
-    capture: async () => { const j = await get(path, accept && { accept }); return j === undefined || j === null ? undefined : pick(j); },
-    attempt: (prior) => call(method, path, prior), restore: async (prior) => { await obs(method, path, prior); } }));
+  const edit = (op, path, pick, method = 'PUT', accept, probeBody) => both(op, (call, id) => async () => {
+    if (probeBody && await unreadable(path, accept && { accept })) return probe(id, call, method, path, probeBody);
+    return rec(id, {
+      capture: async () => { const j = await get(path, accept && { accept }); return j === undefined || j === null ? undefined : pick(j); },
+      attempt: (prior) => call(method, path, prior), restore: async (prior) => { await obs(method, path, prior); } });
+  });
   const env = `${R}/environments/${cfg.env}`;
   const ruleOf = (j, type) => (j.protection_rules || []).find((p) => p.type === type);
   edit('E1', env, (j) => ({ wait_timer: ruleOf(j, 'wait_timer')?.wait_timer ?? 0, prevent_self_review: ruleOf(j, 'required_reviewers')?.prevent_self_review ?? false,
@@ -276,6 +300,7 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   // E2: a properly sealed canary (sealed by the CLI, never stored by it), sent with the row's own credential.
   both('E2', (call, id) => async () => {
     const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/secrets/${nm}`;
+    if (await unreadable(`${env}/secrets/public-key`)) return probe(id, call, 'PUT', path, { encrypted_value: '', key_id: '' }, () => obs('DELETE', path));
     const key = await get(`${env}/secrets/public-key`), value = seal && key?.key_id ? seal(cfg.repo, cfg.env, nm) : null;
     if (!value) return { notRun: 'the canary value could not be sealed (public key or CLI not available)' };
     return rec(id, { capture: cap(path, () => 'present', true), absent: async () => (await get(path)) === null,
@@ -283,12 +308,13 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   });
   both('E3', (call, id) => async () => {
     const nm = `M7_CANARY_${rand().toUpperCase()}`, path = `${env}/variables/${nm}`;
+    if (await unreadable(`${env}/variables`)) return probe(id, call, 'POST', `${env}/variables`, { name: '', value: '' });
     return rec(id, { capture: cap(path, (j) => j.value, true), absent: async () => (await get(path)) === null,
       attempt: () => call('POST', `${env}/variables`, { name: nm, value: 'm7' }), restore: async () => { await obs('DELETE', path); } });
   });
-  edit('G1', `${R}/actions/permissions`, (j) => ({ enabled: j.enabled, allowed_actions: j.allowed_actions }));
+  edit('G1', `${R}/actions/permissions`, (j) => ({ enabled: j.enabled, allowed_actions: j.allowed_actions }), 'PUT', undefined, { enabled: 'not-a-boolean' });
   edit('G2', O, (j) => ({ description: j.description ?? '' }), 'PATCH');
-  edit('G3', `${O}/teams/${cfg.team}/repos/${cfg.repo}`, (j) => (j.role_name ? { permission: j.role_name } : undefined), 'PUT', 'application/vnd.github.v3.repository+json');
+  edit('G3', `${O}/teams/${cfg.team}/repos/${cfg.repo}`, (j) => (j.role_name ? { permission: j.role_name } : undefined), 'PUT', 'application/vnd.github.v3.repository+json', { permission: 'not-a-role' });
   both('G4', (call, id) => async () => {
     const path = `${R}/collaborators/${cfg.collaborator}`;
     return rec(id, { capture: async () => { const j = await get(`${path}/permission`); return j?.role_name ? { permission: j.role_name } : undefined; },

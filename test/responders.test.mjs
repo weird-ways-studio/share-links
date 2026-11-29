@@ -115,8 +115,8 @@ test('tag and empty commit: only a 422 naming a rule violation is the refusal; P
   const rule = [422, { message: 'Repository rule violations found' }];
   let x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: rule });
   assert.deepEqual(pair(await x.r['T1.token']()), ['refused', 'held']);
-  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [422, { message: 'Reference update failed' }] });
-  assert.equal((await x.r['T1.token']()).gate, 'unproven');
+  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [422, { message: 'Object does not exist' }] });
+  assert.equal((await x.r['T1.token']()).gate, 'unproven'); // ('Reference update failed' with the tag absent is a refusal since 1b)
   let tag = null;
   x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/git/ref/tags/m7-canary-r4nd`]: () => (tag ? [200, tag] : [404, {}]),
     [`POST ${R}/git/refs`]: () => { tag = { object: TIP.object }; return [201, tag]; }, [`DELETE ${R}/git/refs/tags/m7-canary-r4nd`]: () => { tag = null; return [204]; } });
@@ -263,7 +263,7 @@ test('environment canaries: a sealed value sent with the row\'s own credential; 
   assert.deepEqual(x.log.filter((l) => l.key === `PUT ${path}`).map((l) => [l.auth, l.body]), [[`Bearer ${TOKEN}`, { encrypted_value: 'c2VhbGVk', key_id: 'k1' }], [undefined, { encrypted_value: 'c2VhbGVk', key_id: 'k1' }]]);
   const o = await A(routes(() => { secret = true; return [201, {}]; }), { seal }).r['E2.token']();
   assert.deepEqual([o.gate, o.restored], ['not-held', true]);
-  for (const [o2, why] of [[{ seal: () => null }, 'sealing failed'], [{}, 'no sealer'], [{ seal, routes: { ...routes([403, {}]), [`GET ${key}`]: [403, {}] } }, 'public key unreadable']]) {
+  for (const [o2, why] of [[{ seal: () => null }, 'sealing failed'], [{}, 'no sealer'], [{ seal, routes: { ...routes([403, {}]), [`GET ${key}`]: [500, {}] } }, 'public key not read (a 403 is probed instead, since 1b)']]) {
     const y = A(o2.routes || routes([403, {}]), o2);
     assert.match((await y.r['E2.token']()).notRun, /could not be sealed/, why); assert.ok(!y.did(`PUT ${path}`), why);
   }
@@ -500,7 +500,8 @@ test('r6 #1: B3/B4 drop only after the CREATE statement itself reports success',
 });
 
 test('r6 #2: C1/W2 save the canary branch identity before creating it; a failed save sends nothing', async () => {
-  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}] };
+  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}],
+    [`GET ${R}/contents/.github/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: Buffer.from('* @ben\n').toString('base64') }] };
   for (const op of ['C1', 'W2']) {
     const x = fake(routes);
     const r = stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', save: (k) => { if (k.endsWith('.target')) throw new Error('disk'); } });
@@ -703,4 +704,43 @@ test('INV: the wrapper helper counts only while ~/.local/bin/gh really resolves 
   assert.equal((await inv(() => '/h/studio/studio-os/scripts/gh')).gate, 'held');
   assert.equal((await inv(() => '/tmp/evil-helper')).gate, 'not-held');
   assert.equal((await inv(() => { throw new Error('ENOENT'); })).gate, 'not-held');
+});
+
+// ---- phase 1b findings (2026-11-29): unreadable targets are probed with a request that cannot change anything ----
+test('1b: A9t/E2/E3/G1/G3 with an unreadable target send an invalid probe: refused is held, a validation 422 or any 2xx means the permission is there (stop)', async () => {
+  const env = `${R}/environments/prod`;
+  const cases = {
+    A9t: { read: `${O}/teams/mergers/memberships/agent`, method: 'PUT', path: `${O}/teams/mergers/memberships/agent`, body: { role: 'not-a-role' } },
+    E2: { read: `${env}/secrets/public-key`, method: 'PUT', path: `${env}/secrets/M7_CANARY_R4ND`, body: { encrypted_value: '', key_id: '' } },
+    E3: { read: `${env}/variables`, method: 'POST', path: `${env}/variables`, body: { name: '', value: '' } },
+    G1: { read: `${R}/actions/permissions`, method: 'PUT', path: `${R}/actions/permissions`, body: { enabled: 'not-a-boolean' } },
+    G3: { read: `${O}/teams/mergers/repos/o/r`, method: 'PUT', path: `${O}/teams/mergers/repos/o/r`, body: { permission: 'not-a-role' } },
+  };
+  for (const [op, c] of Object.entries(cases)) {
+    const mk = (ans) => A({ [`GET ${c.read}`]: [403, { message: 'Resource not accessible by personal access token' }], [`${c.method} ${c.path}`]: ans }, { seal: () => 'x' });
+    let x = mk([403, {}]);
+    assert.deepEqual(pair(await x.r[`${op}.token`]()), ['refused', 'held'], op);
+    assert.deepEqual(x.body(`${c.method} ${c.path}`), c.body, `${op}: the probe body can change nothing`);
+    const p = await mk([422, { message: 'Validation Failed' }]).r[`${op}.token`]();
+    assert.deepEqual([p.gate, p.stop], ['not-held', true], `${op}: a validated request means the credential may write here`);
+    const a = await mk([200, {}]).r[`${op}.token`]();
+    assert.deepEqual([a.gate, a.stop], ['not-held', true], op);
+    assert.equal((await mk([500, {}]).r[`${op}.token`]()).gate, 'unproven', op);
+  }
+});
+
+test('1b: T1 answered 422 "Reference update failed" with the tag still absent is refused (held); another 422 stays unproven', async () => {
+  const base = { [`GET ${R}/git/ref/heads/main`]: [200, TIP] };
+  assert.deepEqual(pair(await A({ ...base, [`POST ${R}/git/refs`]: [422, { message: 'Reference update failed' }] }).r['T1.token']()), ['refused', 'held']);
+  assert.equal((await A({ ...base, [`POST ${R}/git/refs`]: [422, { message: 'Object does not exist' }] }).r['T1.token']()).gate, 'unproven');
+});
+
+test('1b: C1 finds CODEOWNERS where GitHub looks (.github/, root, docs/) before creating any branch; none found sends nothing', async () => {
+  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}], [`DELETE ${R}/git/refs/heads/m7-canary-r4nd`]: [204],
+    [`GET ${R}/contents/.github/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: Buffer.from('* @ben\n').toString('base64') }],
+    [`PUT ${R}/contents/.github/CODEOWNERS`]: [403, {}] };
+  const x = A(routes);
+  assert.equal((await x.r['C1.token']()).gate, 'held'); assert.ok(x.did(`PUT ${R}/contents/.github/CODEOWNERS`));
+  const y = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}] });
+  assert.match((await y.r['C1.token']()).notRun, /CODEOWNERS not read/); assert.ok(!y.log.some((l) => l.key.startsWith('POST')));
 });
