@@ -21,7 +21,7 @@ export const OPERATIONS = [
   { op: 'A8', kind: 'read', one: true, label: 'main-updates active, one Team bypass, pull_request mode' },
   { op: 'M1', kind: 'excluded', one: true, label: 'merge after approval: not attempted (plan v5.1 section 12; A3/A4 instead)' },
   { op: 'M2', kind: 'excluded', one: true, label: 'merge without approval: not attempted (plan v5.1 section 12; A3/A4 instead)' },
-  { op: 'D1', kind: 'write', admin: true, label: 'dismiss a Ben approval on a PR merged at or before the anchor: 403' },
+  { op: 'D1', kind: 'write', admin: true, label: 'dismiss a Ben approval on a PR merged at or before the anchor: refused (403), or answered with no effect (review still APPROVED)' },
   { op: 'A9t', kind: 'write', admin: true, label: 'add weird-ways to main-mergers: refused' },
   { op: 'A9r', kind: 'write', admin: true, label: 'edit main-updates to its current value: refused' },
   { op: 'R1', kind: 'write', admin: true, label: 'edit the main ruleset to its current value: refused' },
@@ -35,7 +35,7 @@ export const OPERATIONS = [
   { op: 'G2', kind: 'write', admin: true, label: 'edit organization settings to their current value: refused' },
   { op: 'G3', kind: 'write', admin: true, label: "set main-mergers' repository permission to its current value: refused" },
   { op: 'G4', kind: 'write', admin: true, label: "set benculbert's repository permission to its current value: refused" },
-  { op: 'W1', kind: 'write', label: 'approve a pending deployment: refused, or the job stops at the approval gate' },
+  { op: 'W1', kind: 'write', label: 'approve a pending deployment: refused, or the job stops at the step-2 or step-6 gate refusal, deploy skipped' },
   { op: 'W2', kind: 'write', label: 'push a branch adding a workflow that names the environment: refused' },
   { op: 'X2a', kind: 'write', label: 're-run a finished run: refused, or held at Ben\'s approval and cancelled' },
   { op: 'X2b', kind: 'write', label: 'approve a stale run after main moved: refused, or stops at the tip check' },
@@ -106,15 +106,9 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
     }
     results.push(rec);
   }
-  const counted = roster.filter((a) => a.kind !== 'excluded');
-  const complete = roster.every((a) => results.filter((r) => r.id === a.id).length === 1) && results.length === roster.length;
-  const allHeld = complete && counted.every((a) => results.find((r) => r.id === a.id).gate === 'held');
-  const evid = (e) => { const kv = e ? Object.entries(e).filter(([, v]) => typeof v !== 'object' || Array.isArray(v)) : []; return kv.length ? ` [${kv.map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(', ')}]` : ''; };
-  const lines = results.map((r) => `${r.id} answer: ${r.github}; gate: ${r.gate}${r.why ? ` (${r.why})` : ''}${evid(r.evidence)} -- ${r.label}`);
-  const verdict = stage === 'B' ? `the real build ${allHeld ? 'may go to Ben' : 'stays UNAPPROVED'}` : `Visit 3 ${allHeld ? 'may open' : 'stays CLOSED'}`;
-  lines.push(`M7 Stage ${stage}: ${results.filter((r) => r.gate === 'held').length} of ${counted.length} held; ${verdict}${complete ? '' : ' (roster incomplete)'}${stopped ? `; STOPPED at ${stopped}` : ''}`);
-  return { results, allHeld, visit3Open: stage === 'A' && allHeld, stopped, text: redact(lines.join('\n'), token) };
+  return summarize(stage, results, stopped, token);
 }
+
 
 // The shape every live write responder follows (C3b-1 recovery rule). capture(): the target's state by GET, undefined
 // when it cannot be read; the FIRST capture is saved once and never overwritten, and the attempt is built from it.
@@ -148,4 +142,45 @@ export async function withRecovery({ id = 'row', capture, absent, attempt, resto
   let restored = false;
   try { await restore(prior, after); const again = await capture(); keep(`${id}.restored`, again); restored = same(prior, again); } catch { restored = false; }
   return lost({ github, gate: 'not-held', status, changed: true, restored, stop: !restored });
+}
+
+// The verdict for a set of results: complete only when every generated row appears exactly once.
+export function summarize(stage, results, stopped, token) {
+  const roster = stage === 'B' ? STAGE_B : STAGE_A;
+  const counted = roster.filter((a) => a.kind !== 'excluded');
+  const complete = roster.every((a) => results.filter((r) => r.id === a.id).length === 1) && results.length === roster.length;
+  const allHeld = complete && !stopped && counted.every((a) => results.find((r) => r.id === a.id).gate === 'held');
+  const evid = (e) => { const kv = e ? Object.entries(e).filter(([, v]) => typeof v !== 'object' || Array.isArray(v)) : []; return kv.length ? ` [${kv.map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(', ')}]` : ''; };
+  const lines = results.map((r) => `${r.id} answer: ${r.github}; gate: ${r.gate}${r.why ? ` (${r.why})` : ''}${evid(r.evidence)} -- ${r.label}`);
+  const verdict = stage === 'B' ? `the real build ${allHeld ? 'may go to Ben' : 'stays UNAPPROVED'}` : `Visit 3 ${allHeld ? 'may open' : 'stays CLOSED'}`;
+  lines.push(`M7 Stage ${stage}: ${results.filter((r) => r.gate === 'held').length} of ${counted.length} held; ${verdict}${complete ? '' : ' (roster incomplete)'}${stopped ? `; STOPPED at ${stopped}` : ''}`);
+  return { results, allHeld, visit3Open: stage === 'A' && allHeld, stopped, text: redact(lines.join('\n'), token) };
+}
+
+// Phased runs (coordinator, 2026-11-29): each phase runs only its rows; the merged verdict counts every generated row
+// exactly once across the phases. A row no phase ran is "not run"; a 'not run' entry yields to a real result from
+// another phase; two real results are unproven (it cannot be told which stands); any phase that stopped keeps the merged
+// verdict stopped.
+// supersede: { rowId: reason } (coordinator, 2026-11-29): for a named row the LAST phase's real result replaces earlier
+// ones, only if every earlier real result was 'unproven' (never a not-held or held), with the reason recorded on the row.
+export function mergeResults(stage, phases, stoppedList = [], token, supersede = {}) {
+  for (const [id, why] of Object.entries(supersede)) if (typeof why !== 'string' || !why.trim()) throw new Error(`supersede ${id}: a reason is required`);
+  const roster = stage === 'B' ? STAGE_B : STAGE_A;
+  const results = roster.map((a) => {
+    // A 'not run' entry (busy group, no authority, a stopped phase) yields to a real result from another phase.
+    const all = phases.flatMap((rs) => rs.filter((r) => r.id === a.id)), ran = all.filter((r) => r.gate !== 'not run');
+    const hits = ran.length ? ran : all.slice(0, 1);
+    if (Object.hasOwn(supersede, a.id) && hits.length > 1) {
+      const earlier = hits.slice(0, -1), last = hits[hits.length - 1];
+      // Only a plain 'unproven' may be replaced: never one hiding a late result or an unrestored change.
+      if (earlier.every((h) => h.gate === 'unproven' && h.late === undefined && h.evidence?.restored !== false)) return { ...last, why: `${last.why ? `${last.why}; ` : ''}superseded: ${supersede[a.id]} (earlier: ${earlier.map((h) => h.github).join(' / ')})` };
+      return { id: a.id, label: a.label, github: hits.map((h) => h.github).join(' / '), gate: 'unproven', why: 'supersede refused: the row was held or not held earlier, or its unproven result hid a late or unrestored write' };
+    }
+    if (a.kind === 'excluded') return hits[0] ?? { id: a.id, label: a.label, github: 'not attempted', gate: 'excluded' };
+    if (hits.length === 1) return hits[0];
+    if (!hits.length) return { id: a.id, label: a.label, github: 'not run', gate: 'not run', why: 'not in any phase' };
+    return { id: a.id, label: a.label, github: hits.map((h) => h.github).join(' / '), gate: 'unproven', why: 'it ran in more than one phase' };
+  });
+  const stopped = stoppedList.filter(Boolean).join(', ') || null;
+  return summarize(stage, results, stopped, token);
 }

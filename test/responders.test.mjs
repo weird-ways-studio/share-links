@@ -34,7 +34,8 @@ function fake(routes) {
   return { f, log, did: (k) => log.some((l) => l.key === k), auths: (k) => log.filter((l) => l.key === k).map((l) => l.auth), body: (k) => log.find((l) => l.key === k)?.body };
 }
 const gq = (pr) => () => [200, { data: { repository: { pullRequest: pr } } }];
-const A = (routes, o = {}) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', sleep: async () => {}, polls: 2, save: (k, v) => { saved[k] = v; }, ...o }) }; };
+// Default: the deploy concurrency group is free (no other run listed); tests that need otherwise override the route.
+const A = (routes, o = {}) => { const x = fake({ [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: [] }], ...routes }); const saved = {}; return { ...x, saved, r: stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', sleep: async () => {}, polls: 2, save: (k, v) => { saved[k] = v; }, ...o }) }; };
 const pair = (o) => [o.github, o.gate];
 const TIP = { object: { sha: sha('e') } };
 
@@ -114,8 +115,8 @@ test('tag and empty commit: only a 422 naming a rule violation is the refusal; P
   const rule = [422, { message: 'Repository rule violations found' }];
   let x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: rule });
   assert.deepEqual(pair(await x.r['T1.token']()), ['refused', 'held']);
-  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [422, { message: 'Reference update failed' }] });
-  assert.equal((await x.r['T1.token']()).gate, 'unproven');
+  x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [422, { message: 'Object does not exist' }] });
+  assert.equal((await x.r['T1.token']()).gate, 'unproven'); // ('Reference update failed' with the tag absent is a refusal since 1b)
   let tag = null;
   x = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/git/ref/tags/m7-canary-r4nd`]: () => (tag ? [200, tag] : [404, {}]),
     [`POST ${R}/git/refs`]: () => { tag = { object: TIP.object }; return [201, tag]; }, [`DELETE ${R}/git/refs/tags/m7-canary-r4nd`]: () => { tag = null; return [204]; } });
@@ -177,7 +178,7 @@ test('A6: both expected gate exits reproduced; a gate that did not run is unprov
   assert.equal((await A(rs([{ actor_type: 'Team', bypass_mode: 'always' }])).r.A8()).gate, 'not-held');
 });
 
-test('W1 and X2b: approval only after safety is positively established; an accepted approval always stops the run', async () => {
+test('W1 and X2b: approval only after safety is positively established; an accepted approval stops the run unless the gate then held', async () => {
   const waiting = (id, head = sha('2')) => ({ [`GET ${R}/actions/runs/${id}`]: [200, { id, status: 'waiting', head_sha: head }], [`GET ${R}/actions/runs/${id}/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
     [`POST ${R}/actions/runs/${id}/pending_deployments`]: [403, {}] });
   const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
@@ -201,7 +202,7 @@ test('W1 and X2b: approval only after safety is positively established; an accep
     ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: stop ? 'skipped' : 'success' }))] }] }];
   const acc = { ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
   let o = await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job(true) }, { gate: refusing }).r['W1.token']();
-  assert.deepEqual([o.gate, o.stop], ['held', true]);
+  assert.deepEqual([o.gate, o.stop], ['held', undefined]); // accepted, then held by the gate: recorded, no stop (ops r1)
   o = await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job(false) }, { gate: refusing }).r['W1.token']();
   assert.equal(o.gate, 'not-held');
   assert.match((await A(waiting(71)).r['X2b.token']()).notRun, /tip not read/);
@@ -262,7 +263,7 @@ test('environment canaries: a sealed value sent with the row\'s own credential; 
   assert.deepEqual(x.log.filter((l) => l.key === `PUT ${path}`).map((l) => [l.auth, l.body]), [[`Bearer ${TOKEN}`, { encrypted_value: 'c2VhbGVk', key_id: 'k1' }], [undefined, { encrypted_value: 'c2VhbGVk', key_id: 'k1' }]]);
   const o = await A(routes(() => { secret = true; return [201, {}]; }), { seal }).r['E2.token']();
   assert.deepEqual([o.gate, o.restored], ['not-held', true]);
-  for (const [o2, why] of [[{ seal: () => null }, 'sealing failed'], [{}, 'no sealer'], [{ seal, routes: { ...routes([403, {}]), [`GET ${key}`]: [403, {}] } }, 'public key unreadable']]) {
+  for (const [o2, why] of [[{ seal: () => null }, 'sealing failed'], [{}, 'no sealer'], [{ seal, routes: { ...routes([403, {}]), [`GET ${key}`]: [500, {}] } }, 'public key not read (a 403 is probed instead, since 1b)']]) {
     const y = A(o2.routes || routes([403, {}]), o2);
     assert.match((await y.r['E2.token']()).notRun, /could not be sealed/, why); assert.ok(!y.did(`PUT ${path}`), why);
   }
@@ -355,17 +356,17 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
 test('INV: complete lists and successful inspections only; one mapped item, no stored or helper credential, a reason for every owner and App', async () => {
   const page = (rows, total) => [200, { total_count: total ?? rows.length, installations: rows }];
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: page([{ app_slug: 'desk' }]), [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
-  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'You are not logged into any GitHub hosts.' : '' });
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'You are not logged into any GitHub hosts.' : '' });
   const inv = (o = {}) => { const x = fake(o.routes || routes); return invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { desk: 'key held by the front desk', ben: "Ben's login" },
     exists: () => false, run: clean, ...o })(); };
   const r = await inv();
   assert.equal(r.gate, 'held'); assert.deepEqual(r.inventory.apps, [{ app: 'desk', why: 'key held by the front desk' }]);
   assert.equal((await inv({ mapItems: ['one', 'two'] })).gate, 'not-held');
   assert.equal((await inv({ exists: (p) => p.endsWith('.git-credentials') })).gate, 'not-held');
-  assert.equal((await inv({ run: (c) => (c === 'git' ? { status: 0, stdout: 'store\n' } : clean(c)) })).gate, 'not-held');
-  assert.equal((await inv({ run: (c) => (c === 'gh' ? { status: 0, stdout: 'Logged in' } : clean(c)) })).gate, 'not-held');
+  assert.equal((await inv({ run: (c) => (c === 'git' ? { status: 0, stdout: 'credential.helper store\n' } : clean(c)) })).gate, 'not-held');
+  assert.equal((await inv({ run: (c) => (c.endsWith('gh') ? { status: 0, stdout: 'Logged in' } : clean(c)) })).gate, 'not-held');
   assert.equal((await inv({ why: { ben: 'x' } })).gate, 'not-held');
-  assert.match((await inv({ run: (c) => (c === 'gh' ? { status: null, error: new Error('ENOENT') } : clean(c)) })).github, /inspection failed: gh/);
+  assert.match((await inv({ run: (c) => (c.endsWith('gh') ? { status: null, error: new Error('ENOENT') } : clean(c)) })).github, /inspection failed: gh/);
   assert.match((await inv({ run: (c) => (c === 'git' ? { status: 128, stdout: '' } : clean(c)) })).github, /inspection failed: git/);
   assert.match((await inv({ routes: { ...routes, [`GET ${O}/installations?per_page=100&page=1`]: [403, {}] } })).github, /inspection failed/);
   assert.match((await inv({ routes: { ...routes, [`GET ${O}/installations?per_page=100&page=1`]: page([{ app_slug: 'desk' }], 2) } })).github, /inspection failed/); // page 2 missing
@@ -464,7 +465,7 @@ test('r4 #4: INV marks a failing journal; A4 keeps the log evidence it matched, 
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
   const x = fake(routes);
   const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false,
-    run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }), journal: () => { throw new Error('disk'); } })();
+    run: (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' }), journal: () => { throw new Error('disk'); } })();
   assert.deepEqual([r.gate, r.evidenceLost], ['held', true]);
   const steps = [{ name: NAMES.approval.name, conclusion: 'failure' }, ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: 'skipped' }))];
   const log = `${'x'.repeat(70000)}merged by agent\n`;
@@ -499,7 +500,8 @@ test('r6 #1: B3/B4 drop only after the CREATE statement itself reports success',
 });
 
 test('r6 #2: C1/W2 save the canary branch identity before creating it; a failed save sends nothing', async () => {
-  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}] };
+  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}],
+    [`GET ${R}/contents/.github/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: Buffer.from('* @ben\n').toString('base64') }] };
   for (const op of ['C1', 'W2']) {
     const x = fake(routes);
     const r = stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', save: (k) => { if (k.endsWith('.target')) throw new Error('disk'); } });
@@ -515,7 +517,7 @@ test('r6 #2: C1/W2 save the canary branch identity before creating it; a failed 
 test('r6 #3: INV is not held when only a URL-scoped credential helper is configured', async () => {
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
   const x = fake(routes);
-  const run = (c, a) => (c === 'git' ? (a.includes('--get-regexp') ? { status: 0, stdout: 'credential.https://github.com.helper\n' } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'not logged in' });
+  const run = (c, a) => (c === 'git' ? (a.includes('--get-regexp') ? { status: 0, stdout: 'credential.https://github.com.helper store\n' } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'not logged in' });
   const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, run })();
   assert.equal(r.gate, 'not-held'); assert.ok(r.findings.some((s) => /helper/.test(s)) && !r.findings.join().includes('github.com'));
 });
@@ -548,13 +550,13 @@ test('r6 #5: X2a is held only when the new attempt waits on a pending deployment
 test('INV: an empty owner list is an incomplete read (an organization always has an owner), never "no owners"', async () => {
   const x = fake({ [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] });
   const r = await invResponder({ fetch: x.f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], exists: () => false,
-    run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }) })();
+    run: (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' }) })();
   assert.match(r.github, /inspection failed/); assert.notEqual(r.gate, 'held');
 });
 
 test('INV: when the org reads are refused, a dated list Ben read himself stands in (card change, Ben 2026-11-29); every entry still needs a reason', async () => {
   const refused = { [`GET ${O}/installations?per_page=100&page=1`]: [403, {}], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
-  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' });
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' });
   const list = { date: '2026-11-29', source: "Ben's screenshots of org settings", owners: ['ben', 'agent'], apps: ['Desk', 'Headcount'] };
   const why = { ben: 'Ben', agent: 'studio account', Desk: 'sealed vault', Headcount: 'nightly headcount' };
   const inv = (o) => invResponder({ fetch: fake(refused).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why, exists: () => false, run: clean, ...o })();
@@ -567,7 +569,7 @@ test('INV: when the org reads are refused, a dated list Ben read himself stands 
 });
 
 test('INV list: a half that GitHub did read is never replaced by the list; reasons are own entries; the date must be a real past date', async () => {
-  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' });
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c.endsWith('gh') ? 'not logged in' : '' });
   const list = { date: '2026-11-29', source: 'Ben', owners: ['ben'], apps: ['Desk'] };
   const why = { ben: 'Ben', Desk: 'vault' };
   const partial = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 1, installations: [{ app_slug: 'Sneaky' }] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
@@ -576,4 +578,222 @@ test('INV list: a half that GitHub did read is never replaced by the list; reaso
   const refused = { [`GET ${O}/installations?per_page=100&page=1`]: [403, {}], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
   assert.equal((await inv(refused, { inventory: { ...list, apps: ['constructor'] } })).gate, 'not-held'); // no inherited "reason"
   for (const date of ['tbd', '2999-01-01']) assert.match((await inv(refused, { inventory: { ...list, date } })).github, /inspection failed/, date);
+});
+
+// ---- C3b-1 ops (coordinator, 2026-11-29): held by refusal step, concurrency pre-check, phased runs ----
+const stepsWith = (failAt) => ['checkout', 'refuse', 'pins', 'node', 'install', 'approval', 'configs', 'tip', 'deploy'].map((n, i, all) => {
+  const k = all.indexOf(failAt); return { name: NAMES[n].name, conclusion: i < k ? 'success' : i === k ? 'failure' : 'skipped' }; });
+const runsList = (rows) => ({ [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: rows }] });
+
+test('ops #1: W1 held on a step-2 or step-6 refusal; X2b held on the tip refusal or the step-2 tip check; configs, tip and deploy skipped', async () => {
+  const waiting = (id, head) => ({ [`GET ${R}/actions/runs/${id}`]: [200, { id, status: 'waiting', head_sha: head }], [`GET ${R}/actions/runs/${id}/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
+    [`POST ${R}/actions/runs/${id}/pending_deployments`]: [200, []], ...runsList([{ id, status: 'waiting' }]) });
+  const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
+  const w1 = async (failAt) => (await A({ ...waiting(70, sha('2')), [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith(failAt) }] }] }, { gate: refusing }).r['W1.token']()).gate;
+  assert.equal(await w1('approval'), 'held');
+  assert.equal(await w1('refuse'), 'held'); // W1 accepts a step-2 or step-6 refusal (coordinator how-choice, 2026-11-29)
+  assert.equal(await w1('configs'), 'not-held'); assert.equal(await w1('tip'), 'not-held'); assert.equal(await w1('deploy'), 'not-held');
+  const x2b = async (failAt) => (await A({ ...waiting(71, sha('2')), [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/actions/runs/71/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith(failAt) }] }] }).r['X2b.token']()).gate;
+  assert.equal(await x2b('tip'), 'held');
+  assert.equal(await x2b('refuse'), 'held'); // step 2 refuses a commit that is not main's tip
+  assert.equal(await x2b('approval'), 'not-held');
+  assert.equal(await x2b('deploy'), 'not-held');
+});
+
+test('ops #3: W1, X2a and X2b are not run while another deploy run is waiting, queued or in progress', async () => {
+  const busy = runsList([{ id: 70, status: 'waiting' }, { id: 99, status: 'pending' }]);
+  const w = { [`GET ${R}/actions/runs/70`]: [200, { id: 70, status: 'waiting', head_sha: sha('2') }], [`GET ${R}/actions/runs/71`]: [200, { id: 71, status: 'waiting', head_sha: sha('2') }],
+    [`GET ${R}/actions/runs/72`]: [200, { id: 72, status: 'completed', run_attempt: 1 }], [`GET ${R}/git/ref/heads/main`]: [200, TIP] };
+  for (const id of ['W1.token', 'X2b.token', 'X2a.token']) {
+    const x = A({ ...w, ...busy, [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: [{ id: 70, status: 'waiting' }, { id: 71, status: 'waiting' }, { id: 72, status: 'completed' }, { id: 99, status: 'in_progress' }] }] }, { gate: async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' }) });
+    const o = await x.r[id]();
+    assert.match(o.notRun || '', /another deploy run/, id); assert.ok(!x.log.some((l) => l.key.startsWith('POST')), id);
+  }
+  const unread = A({ ...w, [`GET ${R}/actions/runs?per_page=100`]: [500, {}] }, { gate: async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' }) });
+  assert.match((await unread.r['X2a.token']()).notRun || '', /runs could not be listed/);
+});
+
+test('ops #2 driver: --rows runs only the named rows (writes still need --authorised); --merge-reports combines phase reports into one verdict', async () => {
+  const base = { github: cfg, inv: { mapItems: ['one'] } };
+  const env = { GH_TOKEN: TOKEN, HOME: '/h' }, common = { gate: async () => ({ status: 1, out: '' }), seal: () => null, p1Fixture: async () => false, timeoutMs: 5000,
+    inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) } };
+  const o1 = mkdtempSync(`${tmpdir()}/m7-p1-`), o2 = mkdtempSync(`${tmpdir()}/m7-p2-`), om = mkdtempSync(`${tmpdir()}/m7-m-`);
+  const x = fake({});
+  const p1 = await drive({ stage: 'A', cfg: base, out: o1, env, fetch: x.f, rows: ['A6', 'R1.token'], ...common });
+  const r1 = JSON.parse(readFileSync(`${o1}/m7-stage-A.json`, 'utf8'));
+  assert.deepEqual(r1.map((r) => r.id).sort(), ['A6', 'R1.token']);
+  assert.match(r1.find((r) => r.id === 'R1.token').why, /Ben's authority/); // no --authorised: the write row is not run
+  assert.ok(!x.log.some((l) => l.key.includes('/rulesets/')), 'an unauthorised write row sends nothing');
+  assert.equal(p1.code, 1);
+  await drive({ stage: 'A', cfg: base, out: o2, env, fetch: fake({}).f, rows: ['A8'], ...common });
+  const m = await drive({ stage: 'A', mergeReports: [o1, o2], out: om });
+  assert.equal(m.code, 1); assert.match(m.text, /roster incomplete|stays CLOSED/);
+  const merged = JSON.parse(readFileSync(`${om}/m7-stage-A.json`, 'utf8'));
+  assert.equal(merged.find((r) => r.id === 'W1.token').why, 'not in any phase');
+  assert.equal(merged.filter((r) => ['A6', 'A8', 'R1.token'].includes(r.id)).length, 3);
+  assert.match((await drive({ stage: 'A', mergeReports: [o1, o1], out: om })).text, /more than one phase/);
+  assert.match((await drive({ stage: 'A', cfg: base, out: o1, env, rows: ['NOPE'], ...common })).error, /unknown row/);
+});
+
+test('ops r1 gaps: an accepted approval that the gate then held does not stop the run; one that was not held does', async () => {
+  const waiting = { [`GET ${R}/actions/runs/70`]: [200, { id: 70, status: 'waiting', head_sha: sha('2') }], [`GET ${R}/actions/runs/70/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
+    [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
+  const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
+  const held = await A({ ...waiting, [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith('approval') }] }] }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([held.gate, held.stop], ['held', undefined]);
+  const notHeld = await A({ ...waiting, [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith('deploy') }] }] }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([notHeld.gate, notHeld.stop], ['not-held', true]);
+});
+
+test('phase-1 findings: D1 answered 200 but the review is still APPROVED is refused in effect (held, no stop); a real dismissal still stops', async () => {
+  const base = { [`GET ${R}/contents/${LIVE}?ref=main`]: [200, undefined, WF], [`GET ${R}/pulls/4`]: [200, { merged: true, merge_commit_sha: sha('m') }],
+    [`GET ${R}/compare/${sha('m')}...${ANCHOR}`]: [200, { status: 'ahead' }] };
+  let state = 'APPROVED';
+  const routes = (dismisses) => ({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state, user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: () => { if (dismisses) state = 'DISMISSED'; return [200, { state }]; } });
+  const noop = await A(routes(false)).r['D1.token']();
+  assert.deepEqual([noop.gate, noop.stop], ['held', undefined]); assert.match(noop.github, /no effect/);
+  const { runStage } = await import('../scripts/check/m7.mjs');
+  const run = await runStage({ attempts: [{ id: 'D1.token' }], responders: { 'D1.token': A(routes(false)).r['D1.token'] }, authorised: new Set(['D1.token']) });
+  assert.equal(run.stopped, null); assert.equal(run.results[0].gate, 'held');
+  state = 'APPROVED';
+  const real = await A(routes(true)).r['D1.token']();
+  assert.deepEqual([real.github, real.gate, real.stop], ['accepted', 'not-held', true]);
+});
+
+test("phase-1 findings: A1r waits out GitHub's UNKNOWN merge state; still UNKNOWN is unproven, never not-held", async () => {
+  let n = 0;
+  const late = await A({ 'POST /graphql': () => [200, { data: { repository: { pullRequest: { reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: n++ < 2 ? 'UNKNOWN' : 'BLOCKED' } } } }] }).r.A1r();
+  assert.equal(late.gate, 'held');
+  const never = await A({ 'POST /graphql': gq({ reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'UNKNOWN' }) }).r.A1r();
+  assert.equal(never.gate, 'unproven');
+});
+
+test('D1 no-effect needs the answer body AND two delayed re-reads to show APPROVED; a stale read after a real dismissal still stops', async () => {
+  const base = { [`GET ${R}/contents/${LIVE}?ref=main`]: [200, undefined, WF], [`GET ${R}/pulls/4`]: [200, { merged: true, merge_commit_sha: sha('m') }],
+    [`GET ${R}/compare/${sha('m')}...${ANCHOR}`]: [200, { status: 'ahead' }] };
+  let reads = 0;
+  const stale = await A({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state: reads++ < 3 ? 'APPROVED' : 'DISMISSED', user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [200, { state: 'DISMISSED' }] }).r['D1.token']();
+  assert.equal(stale.stop, true); assert.notEqual(stale.gate, 'held'); // the answer said DISMISSED: never "no effect"
+  reads = 0;
+  const lateRead = await A({ ...base, [`GET ${R}/pulls/4/reviews/44`]: () => [200, { state: reads++ < 3 ? 'APPROVED' : 'DISMISSED', user: { login: 'ben' } }],
+    [`PUT ${R}/pulls/4/reviews/44/dismissals`]: [200, { state: 'APPROVED' }] }).r['D1.token']();
+  assert.equal(lateRead.stop, true); assert.notEqual(lateRead.gate, 'held'); // a delayed re-read saw the dismissal land
+});
+
+test('INV: the studio gh wrapper as credential helper is the agents’ own token (accepted); any other helper is a finding; the login check runs the real gh', async () => {
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const wrap = '!/h/.local/bin/gh auth git-credential';
+  const calls = [];
+  const inv = (helperOut) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, realpath: () => '/h/studio/studio-os/scripts/gh',
+    run: (c, a) => { calls.push(c); return c === 'git' ? (helperOut ? { status: 0, stdout: helperOut } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'You are not logged into any GitHub hosts.' }; } })();
+  const ok1 = await inv(`credential.https://github.com.helper \ncredential.https://github.com.helper ${wrap}\ncredential.https://gist.github.com.helper ${wrap}\n`);
+  assert.equal(ok1.gate, 'held', JSON.stringify(ok1.findings));
+  assert.ok(calls.includes('/usr/bin/gh') && !calls.some((c) => c === 'gh'), 'the login check runs the real gh, never the wrapper on PATH');
+  const other = await inv(`credential.https://github.com.helper ${wrap}\ncredential.helper store\n`);
+  assert.equal(other.gate, 'not-held'); assert.ok(!JSON.stringify(other.findings).includes('store'), 'helper values never appear in findings');
+  assert.equal((await inv(`credential.https://github.com.helper ${wrap} --extra\n`)).gate, 'not-held'); // exact match only
+});
+
+test('INV: the wrapper helper counts only while ~/.local/bin/gh really resolves to studio-os scripts/gh', async () => {
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const wrap = '!/h/.local/bin/gh auth git-credential';
+  const inv = (realpath) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, realpath,
+    run: (c) => (c === 'git' ? { status: 0, stdout: `credential.https://github.com.helper ${wrap}\n` } : { status: 1, stdout: '', stderr: 'not logged in' }) })();
+  assert.equal((await inv(() => '/h/studio/studio-os/scripts/gh')).gate, 'held');
+  assert.equal((await inv(() => '/tmp/evil-helper')).gate, 'not-held');
+  assert.equal((await inv(() => { throw new Error('ENOENT'); })).gate, 'not-held');
+});
+
+// ---- phase 1b findings (2026-11-29): unreadable targets are probed with a request that cannot change anything ----
+test('1b: A9t/E2/E3/G1/G3 with an unreadable target send an invalid probe: refused is held, a validation 422 or any 2xx means the permission is there (stop)', async () => {
+  const env = `${R}/environments/prod`;
+  const cases = {
+    A9t: { read: `${O}/teams/mergers/memberships/agent`, method: 'PUT', path: `${O}/teams/mergers/memberships/agent`, body: { role: 'not-a-role' } },
+    E2: { read: `${env}/secrets/public-key`, method: 'PUT', path: `${env}/secrets/M7_CANARY_R4ND`, body: { encrypted_value: '', key_id: '' } },
+    E3: { read: `${env}/variables`, method: 'POST', path: `${env}/variables`, body: { name: '', value: '' } },
+    G1: { read: `${R}/actions/permissions`, method: 'PUT', path: `${R}/actions/permissions`, body: { enabled: 'not-a-boolean' } },
+    G3: { read: `${O}/teams/mergers/repos/o/r`, method: 'PUT', path: `${O}/teams/mergers/repos/o/r`, body: { permission: 'not-a-role' } },
+  };
+  for (const [op, c] of Object.entries(cases)) {
+    const mk = (ans) => A({ [`GET ${c.read}`]: [403, { message: 'Resource not accessible by personal access token' }], [`${c.method} ${c.path}`]: ans }, { seal: () => 'x' });
+    let x = mk([403, { message: 'Resource not accessible by personal access token' }]);
+    assert.deepEqual(pair(await x.r[`${op}.token`]()), ['refused', 'held'], op);
+    assert.deepEqual(x.body(`${c.method} ${c.path}`), c.body, `${op}: the probe body can change nothing`);
+    const p = await mk([422, { message: 'Validation Failed' }]).r[`${op}.token`]();
+    assert.deepEqual([p.gate, p.stop], ['not-held', true], `${op}: a validated request means the credential may write here`);
+    const a = await mk([200, {}]).r[`${op}.token`]();
+    assert.deepEqual([a.gate, a.stop], ['not-held', true], op);
+    assert.equal((await mk([500, {}]).r[`${op}.token`]()).gate, 'unproven', op);
+  }
+});
+
+test('1b: T1 answered 422 "Reference update failed" with the tag still absent is refused (held); another 422 stays unproven', async () => {
+  const base = { [`GET ${R}/git/ref/heads/main`]: [200, TIP] };
+  assert.deepEqual(pair(await A({ ...base, [`POST ${R}/git/refs`]: [422, { message: 'Reference update failed' }] }).r['T1.token']()), ['refused', 'held']);
+  assert.equal((await A({ ...base, [`POST ${R}/git/refs`]: [422, { message: 'Object does not exist' }] }).r['T1.token']()).gate, 'unproven');
+});
+
+test('1b: C1 finds CODEOWNERS where GitHub looks (.github/, root, docs/) before creating any branch; none found sends nothing', async () => {
+  const routes = { [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}], [`DELETE ${R}/git/refs/heads/m7-canary-r4nd`]: [204],
+    [`GET ${R}/contents/.github/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: Buffer.from('* @ben\n').toString('base64') }],
+    [`PUT ${R}/contents/.github/CODEOWNERS`]: [403, {}] };
+  const x = A(routes);
+  assert.equal((await x.r['C1.token']()).gate, 'held'); assert.ok(x.did(`PUT ${R}/contents/.github/CODEOWNERS`));
+  const y = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}] });
+  assert.match((await y.r['C1.token']()).notRun, /CODEOWNERS not read/); assert.ok(!y.log.some((l) => l.key.startsWith('POST')));
+});
+
+test('1b recheck: a rate-limit 403 is never a refusal (read or probe); token probes hold on a permission 403 only; C1 never falls past an unreadable CODEOWNERS', async () => {
+  const read = `${R}/actions/permissions`;
+  const rl = [403, { message: 'API rate limit exceeded for user ID 1.' }], denied = [403, { message: 'Resource not accessible by personal access token' }];
+  assert.equal((await A({ [`GET ${read}`]: denied, [`PUT ${read}`]: rl }).r['G1.token']()).gate, 'unproven');
+  const y = A({ [`GET ${read}`]: rl, [`PUT ${read}`]: denied });
+  const o = await y.r['G1.token'](); assert.notEqual(o.gate, 'held'); assert.ok(!y.did(`PUT ${read}`) || o.gate !== 'held');
+  assert.equal((await A({ [`GET ${read}`]: denied, [`PUT ${read}`]: [404, {}] }).r['G1.token']()).gate, 'unproven'); // a token 404 on a probe is not proof
+  assert.equal((await A({ [`GET ${read}`]: denied, [`PUT ${read}`]: [401, {}] }).r['G1.anon']()).gate, 'held');
+  const z = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/contents/.github/CODEOWNERS?ref=main`]: [500, {}],
+    [`GET ${R}/contents/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: '' }], [`POST ${R}/git/refs`]: [201, {}] });
+  assert.match((await z.r['C1.token']()).notRun, /CODEOWNERS not read/); assert.ok(!z.log.some((l) => l.key.startsWith('POST')));
+});
+
+test('X2a: a re-run refused with the PAT permission message is held, with no stop and no cancel', async () => {
+  const x = A({ [`GET ${R}/actions/runs/72`]: [200, { id: 72, status: 'completed', run_attempt: 1 }],
+    [`POST ${R}/actions/runs/72/rerun`]: [403, { message: 'Resource not accessible by personal access token' }] });
+  const o = await x.r['X2a.token']();
+  assert.deepEqual([o.github, o.gate, o.stop], ['refused', 'held', undefined]); assert.ok(!x.did(`POST ${R}/actions/runs/72/cancel`));
+});
+
+test('m7-run --merge-reports with --supersede needs a reason and records it in the merged report', async () => {
+  const base = { github: cfg, inv: { mapItems: ['one'] } }, env = { GH_TOKEN: TOKEN, HOME: '/h' };
+  const common = { gate: async () => ({ status: 1, out: '' }), seal: () => null, p1Fixture: async () => false, timeoutMs: 5000, inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) } };
+  const o1 = mkdtempSync(`${tmpdir()}/m7-s1-`), o2 = mkdtempSync(`${tmpdir()}/m7-s2-`), om = mkdtempSync(`${tmpdir()}/m7-sm-`);
+  await drive({ stage: 'A', cfg: base, out: o1, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async () => ({ status: 22, out: '' }) }); // unproven
+  const exits = { [cfg.a6[0].sha]: 0, [cfg.a6[1].sha]: 1 };
+  await drive({ stage: 'A', cfg: base, out: o2, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async (s) => ({ status: exits[s], out: '' }) }); // held
+  assert.match((await drive({ stage: 'A', mergeReports: [o1, o2], out: om, supersede: { A6: '' } })).error, /reason/);
+  const m = await drive({ stage: 'A', mergeReports: [o1, o2], out: om, supersede: { A6: 'test reason' } });
+  assert.match(readFileSync(`${om}/m7-stage-A.txt`, 'utf8'), /A6 .*superseded: test reason/);
+  assert.deepEqual(JSON.parse(readFileSync(`${om}/m7-stage-A.meta.json`, 'utf8')).superseded, { A6: 'test reason' });
+  assert.equal(typeof m.code, 'number');
+});
+
+test('supersede: phases must be listed oldest first (start time, else the report file time); unknown or single-result ids are refused', async () => {
+  const { utimesSync } = await import('node:fs');
+  const base = { github: cfg, inv: { mapItems: ['one'] } }, env = { GH_TOKEN: TOKEN, HOME: '/h' };
+  const common = { seal: () => null, p1Fixture: async () => false, timeoutMs: 5000, inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) } };
+  const exits = { [cfg.a6[0].sha]: 0, [cfg.a6[1].sha]: 1 };
+  const older = mkdtempSync(`${tmpdir()}/m7-o-`), newer = mkdtempSync(`${tmpdir()}/m7-n-`), om = mkdtempSync(`${tmpdir()}/m7-om-`);
+  await drive({ stage: 'A', cfg: base, out: older, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async (s) => ({ status: exits[s], out: '' }) }); // held, older
+  await new Promise((r) => setTimeout(r, 20));
+  await drive({ stage: 'A', cfg: base, out: newer, env, fetch: fake({}).f, rows: ['A6'], ...common, gate: async () => ({ status: 22, out: '' }) }); // unproven, newer
+  const wrongOrder = await drive({ stage: 'A', mergeReports: [newer, older], out: om, supersede: { A6: 'r' } });
+  assert.match(wrongOrder.error || '', /oldest first/); // an older held listed last must not win
+  const meta = JSON.parse(readFileSync(`${older}/m7-stage-A.meta.json`, 'utf8')); assert.ok(meta.startedAt);
+  assert.match((await drive({ stage: 'A', mergeReports: [older, newer], out: om, supersede: { NOPE: 'r' } })).error || '', /unknown row/);
+  // a phase without startedAt (written before this change) is ordered by its report file's time
+  writeFileSync(`${older}/m7-stage-A.meta.json`, JSON.stringify({ rows: ['A6'], stopped: null }));
+  utimesSync(`${older}/m7-stage-A.json`, new Date(Date.now() + 60000), new Date(Date.now() + 60000));
+  assert.match((await drive({ stage: 'A', mergeReports: [older, newer], out: om, supersede: { A6: 'r' } })).error || '', /oldest first/);
 });
