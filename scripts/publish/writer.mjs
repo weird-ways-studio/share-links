@@ -65,10 +65,6 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
   async function finish(rec) {
     Object.assign(rec, { prior: rec.committed, committed: rec.pending.state, pending: null, completed: now() });
     const done = { result: 'completed', version: rec.committed.current.version, seq: JSON.parse(rec.committed.pointer).seq };
-    if (rec.recovery && !rec.recovery.reported) { // whoever finishes a recovery reports it, even after a crash
-      Object.assign(done, { urgent: true, reason: `URGENT: publisher record rebuilt at ${new Date(rec.recovery.at).toISOString()} (${rec.recovery.note}); history before it unverified` });
-      rec.recovery.reported = true; // in the same atomic save as the commit (residual: a crash before printing)
-    }
     save(rec);
     try { prune(rec); } catch (e) { done.reason = `retention failed (the release is complete): ${e.message}`; }
     return done;
@@ -136,7 +132,13 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
     const release = await lock(path.join(state, 'locks', `${app}.lock`));
     if (!release) return { result: 'refused', reason: 'another publisher holds this app' };
     try {
-      return await fn();
+      const res = await fn();
+      let rec = null; try { rec = load(app); } catch { /* reported by the next command */ }
+      if (rec?.recovery && !rec.recovery.reported && rec.committed) { // repeated on every command until acknowledged
+        const urgent = `URGENT: publisher record rebuilt at ${new Date(rec.recovery.at).toISOString()} (${rec.recovery.note}); history before it unverified`;
+        Object.assign(res, { urgent: true, reason: res.reason ? `${urgent}; ${res.reason}` : urgent });
+      }
+      return res;
     } catch (e) {
       return { result: 'refused', reason: e.message };
     } finally { await release(); }
@@ -155,6 +157,12 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
     return readBack(`app/${app}/v/${s.version}`, Buffer.from(manifestOf(s)));
   }
   return {
+    // The caller acknowledges an urgent recovery report only after it has delivered it (at least once, never lost).
+    acknowledge: (app) => locked(app, async () => {
+      const rec = load(app);
+      if (rec?.recovery && rec.committed) { rec.recovery.reported = true; save(rec); }
+      return { result: 'completed', reason: 'acknowledged' };
+    }),
     reconcile: (app) => locked(app, () => withRecord(app, async (rec, r) => r ?? { result: 'completed', reason: 'nothing pending' })),
     init: (app) => locked(app, async () => {
       if (load(app)) throw new Refused('a record already exists');

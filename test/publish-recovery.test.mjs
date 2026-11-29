@@ -134,9 +134,25 @@ test('recover: an uncertain upload resumes on the next recover; a crash after th
   kv.after = () => {};
   const r = await w.reconcile('hello');
   assert.equal(r.result, 'completed'); assert.equal(r.urgent, true); assert.match(r.reason, /^URGENT: publisher record rebuilt/);
+  assert.equal(rec().recovery.reported, false, 'not acknowledged yet');
+  const again = await w.reconcile('hello');
+  assert.equal(again.urgent, true, 'reported again until acknowledged (a crash before delivery loses nothing)');
+  await w.acknowledge('hello');
   assert.equal(rec().recovery.reported, true);
-  assert.equal((await w.reconcile('hello')).urgent, undefined, 'reported once');
+  assert.equal((await w.reconcile('hello')).urgent, undefined, 'silent once acknowledged');
   assert.deepEqual(ptr(), { current: '3', previous: null, seq: 3 });
+});
+
+test('a retention failure on the recovery\'s completion keeps the urgent warning and adds its own reason (r2)', async () => {
+  fs.rmSync(recFile());
+  for (let v = 4; v <= 7; v++) release(String(v));
+  const r3 = release('3');
+  fs.chmodSync(path.join(state, 'frozen/hello'), 0o500);
+  let r;
+  try { r = await w.recover(r3); } catch (e) { fs.chmodSync(path.join(state, 'frozen/hello'), 0o700); throw e; }
+  fs.chmodSync(path.join(state, 'frozen/hello'), 0o700);
+  assert.equal(r.result, 'completed'); assert.equal(r.urgent, true);
+  assert.match(r.reason, /^URGENT: publisher record rebuilt .*; retention failed \(the release is complete\)/);
 });
 
 test('recover reads a seq only from a well-formed pointer (r1)', async () => {

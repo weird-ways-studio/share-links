@@ -47,6 +47,7 @@ try {
     const r = await ({ init: () => w.init(app), reconcile: () => w.reconcile(app), publish: () => w.publish(frozen()),
       rollback: () => w.rollback(app), republish: () => w.republish(app), recover: () => w.recover(frozen()) })[cmd]();
     console.log(red(`${r.result.toUpperCase()} ${app}${r.version ? ` ${r.version}` : ''}${r.reason ? `: ${r.reason}` : ''}`));
+    if (r.urgent) await w.acknowledge(app); // only after the report above was written out
     process.exit(r.result === 'completed' ? (r.urgent ? 4 : 0) : r.result === 'refused' ? 2 : 3);
   }
 } catch (e) {
