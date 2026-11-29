@@ -1,4 +1,4 @@
-# C6 refinement -- the release publisher (v3, after Codex r2; not built)
+# C6 refinement -- the release publisher (v4, after Codex r3; not built)
 
 Card C6, Brain task 6753bda2 (kind: build), epic ac2d3da0 (studio share links). Launched by Ben's plan approvals (L2
 for plan v5, then the C3b split ef7136fb); plan order C3b-1, C3b-2, C4, C5, **C6**, C7, C8. Refined early, on
@@ -12,6 +12,12 @@ Refined against: share-links `main` @06afbd9; studio-os `main` @7bb5402; plan
 
 Fact labels as in the plan: **DOCS** (provider documentation; live behaviour still proven by the named card),
 **VERIFIED** (checked this session on the c-box, read only), **FROM MEMORY** (not checked).
+
+**v4 changes (Codex r3: 3 fix-now; answers in "r3 answers"):** every transaction records its exact preimage (including
+"absent" for the first publish); the record keeps the full trusted prior state, not only its pointer bytes; the
+checker's accepted states are one rule over three known trusted states (committed, pending, prior), each allowing its
+current or its previous to be selected, with stated windows; `unreadable` observations are explicitly the routine
+exception.
 
 **v3 changes (Codex r2: 4 fix-now, 4 gaps, 1 drift; answers in "r2 answers"):** `pending` holds the full intended
 committed state; exact-bytes reconcile with one named retryable value; a never-pruned version identity ledger and an
@@ -112,21 +118,26 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
       and a rerun repeats the uploads (same bytes).
    2. **Prepare:** compute the full intended committed state `{pointer, current:{version,files,commit},
       previous:{version,files,commit}|null}` from the local frozen files, the version ledger and the committed record
-      only (never from KV) and write it into the record as `pending` = `{state, started}` (atomic write then rename)
-      **before** the PUT. Reconcile needs nothing from the original invocation.
-   3. **Commit:** PUT the pointer bytes; read back (same deadline). Equal -> the record's `prior` := the old committed
-      pointer, `committed` := `pending.state`, `pending` := null, `completed` := now. A failure during or after the PUT
+      only (never from KV) and write it into the record as `pending` = `{state, preimage, started}` (atomic write then
+      rename) **before** the PUT, where `preimage` is the committed pointer bytes, or `absent` for an app's first
+      publish. Reconcile needs nothing from the original invocation.
+   3. **Commit:** PUT the pointer bytes; read back (same deadline). Equal -> in one atomic record write: `prior` := the
+      whole old committed state (pointer and both trusted snapshots; null on a first publish), `committed` :=
+      `pending.state`, `pending` := null, `completed` := now. Because `committed` is still the old state until this
+      write, a crash before it leaves everything needed to set `prior` on reconcile. A failure during or after the PUT
       (a lost response, a failed read-back, the process dying) ends **`pointer-uncertain`** with `pending` set.
    4. **Reconcile, on every start under the lock, before anything else:** with `pending` set, read the stored pointer.
-      Exactly the pending pointer bytes -> finish step 3. Exactly the committed pointer bytes (the old value; legitimate,
-      possibly stale) -> one re-PUT of the pending bytes in this run, then step 3. Absent while a committed pointer exists
-      -> refuse ("store reset: use the republish path"). Anything else -> refuse, "another writer", urgent for the
-      coordinator; the record is never rewritten from what KV holds. Without `pending`, the stored pointer must equal the
+      Exactly the pending pointer bytes -> finish step 3. Exactly the `preimage` (the old committed bytes, or absence
+      when the preimage is `absent`; legitimate, possibly a stale or cached-negative read) -> one re-PUT of the pending
+      bytes in this run (reserved in the write ledger like any write), then step 3. Absent when the preimage is a
+      pointer -> refuse ("store reset: use the republish path"). Anything else -> refuse, "another writer", urgent for
+      the coordinator; the record is never rewritten from what KV holds. Without `pending`, the stored pointer must equal the
       committed bytes exactly (or be absent only in starting state (a)), else the same refusal.
    **Terminal results** of every run: `completed`; `refused <reason>`; `upload-uncertain` (no pointer write);
    `pointer-uncertain` (`pending` set). Evidence: fake-KV tests with a failure injected at every step and stale reads:
    no pointer write after any upload failure; a successful PUT with a lost response, a failed read-back and a death
-   before the record update each reconcile, on rerun with no arguments beyond the app, to the same complete record, a
+   before the record update each reconcile -- including on an app's first publish (death before the first PUT; a
+   successful first PUT followed by a cached negative read) -- on rerun with no arguments beyond the app, to the same complete record, a
    passing item-10 comparison over the fake, and a usable rollback; a planted foreign pointer (including the same
    version with a lower `seq`, or a different `previous`) is refused; the published state is served by the real
    `createServe` over the eventually-consistent fake with no mixed release (C1b's randomized M3 test, now driven by the
@@ -141,7 +152,9 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
    `flock ... node` wrapper that would see the key first), released by the OS when the process dies. A second run for
    the same app refuses at once and writes nothing (test; the child-environment test covers this lock path).
 7. **The trusted record, its starting states, retention. [C6]** `<state>/record/<app>.json` =
-   `{"app","committed":{pointer,current,previous}|null,"prior":<pointer bytes>|null,"pending":{state,started}|null,"completed":<ms>}`,
+   `{"app","committed":<state>|null,"prior":<state>|null,"pending":{state,preimage,started}|null,"completed":<ms>}`, where a
+   state is `{pointer, current:{version,files,commit}, previous:{version,files,commit}|null}` (a trusted snapshot is a
+   version's `{version, files, commit}`; all built locally, never read from KV),
    atomic writes. Its `{app, version, files}` for current is the `record` shape `compareDigests` and `probe` take.
    **Starting states:** (a) `publish --init <app>`: no record and no stored pointer -> an empty record; the first
    publish writes `seq` 1 with `previous` null. (b) A record and an exactly matching stored pointer -> ordinary
@@ -191,21 +204,26 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
     `/a/<app>/version` (C1a cookie or link; never an open; full header set), answering
     `{"pointer":{current,previous,seq},"selected":<version>,"files":{...}}` or the incomplete page. The checker (wired
     in C7, with the canary links the owner approved for it, K3 1b97cd85) compares the **whole pointer exactly** and the
-    selected release's files and served bytes against a **trusted snapshot from the record**, in exactly one of these
-    accepted states:
-    - **S1 steady:** pointer = committed pointer; selected = committed current; files and bytes = committed current's
-      trusted snapshot -> pass.
-    - **S2 publishing:** `pending` set and younger than 30 minutes; pointer = pending pointer; selected = pending
-      current; files and bytes = pending current's trusted snapshot (from `pending.state`, built locally) -> pass.
-      Equal to the committed pointer while pending -> S1 rules.
-    - **S3 propagating:** within 10 minutes after `completed`: pointer = `prior` exactly with the prior current's
-      trusted snapshot (old pointer still visible at this location), or pointer = committed with selected = committed
-      previous and its trusted snapshot (new current's manifest not yet visible) -> pass, labelled `propagating`.
-    - **Everything else fails at once, urgent (pause the app):** any other pointer (another version, a lower or higher
-      `seq`, a different `previous` or `current` even when the selected release still matches), any file or byte not
-      equal to the trusted snapshot of the state claimed, `pending` older than 30 minutes ("stale publish transaction"),
-      and S3's conditions persisting past 10 minutes ("committed release not served"). A non-200 asset answer is
-      `unreadable`, never hashed as release bytes; `unreadable` is non-clean and follows the C3b-1 timer's routine rule.
+    selected release's files and served bytes against a **trusted snapshot from the record**, by one rule over three
+    known trusted states:
+    - **The rule:** the observation is accepted when the served pointer equals a known state's pointer **exactly**
+      (every field), and the selected version is that state's `current` or its `previous`, and the served files and
+      every served byte equal that version's trusted snapshot in that state.
+    - **Known states and their windows:** `committed` -- always, except that selecting its `previous` is accepted only
+      within 10 minutes after `completed` (later: urgent, "committed release not served"); `pending.state` -- while
+      `pending` is set and younger than 30 minutes (this covers the pointer already visible before the publisher
+      records completion, selecting either the new current or, while its manifest is not yet visible there, its trusted
+      previous); `prior` -- within 10 minutes after `completed` (the old pointer still visible at this location, after a
+      publish or a rollback; `prior` holds the full old state, so its snapshots are trusted).
+    - **Accepted inside a window** is labelled `propagating`; in `committed` selecting its current it is `pass`.
+    - **Everything else fails at once, urgent (pause the app):** any pointer equal to no known state (another version,
+      a lower or higher `seq`, a different `previous` or `current` even when the selected release still matches), any
+      file or byte not equal to the trusted snapshot of the state and version claimed, `pending` older than 30
+      minutes ("stale publish transaction"), and a `prior` or fallback observation past its window.
+    - **The one routine exception:** an `unreadable` observation (the route or an asset answered non-200, or did not
+      answer) is no observation of content: it is never hashed as release bytes, never accepted, and is reported
+      non-clean under the C3b-1 timer's rule (routine on its second consecutive day). It is not a state, so it cannot
+      hide a mismatch: the next readable observation is judged by the rule above.
     The comparison never skips; M3's own two-minute measurement (C7) is separate and starts at `completed`. Rejected
     alternatives: (b) a narrower read-only KV key -- a new credential, Ben's call (instruction.credential-vault-tier),
     and it reads the central store, not what is served; (c) the checker using the release key -- a new, unattended
@@ -213,9 +231,11 @@ approves the split; otherwise the card stops at 200 code lines per plan 5 and th
     (d) the record alone -- cannot see what is served. The route shows a link holder only the pointer and digests of
     files that link holder can already fetch. Evidence (fixtures): route tests (authorized, refused, incomplete, one
     pointer read, the entry's selection when current's manifest is missing and previous is valid, the header set);
-    comparison tests over the KV fake for S1-S3 and every failure, including r2's two examples (an untrusted pending
-    file set; a foreign `{current:X, previous:A, seq:10}` that still selects A) and a checker run immediately after
-    `completed`. C7 wires it into the checker (dated note added to C7 f4671293 at this card's close).
+    comparison tests over the KV fake for every accepted state and every failure, including r2's two examples (an untrusted pending
+    file set; a foreign `{current:X, previous:A, seq:10}` that still selects A), r3's (the checker between the pointer
+    PUT and local completion seeing the pending pointer select its previous, accepted, and after 30 minutes, urgent;
+    publish A -> publish B -> rollback to A: an exact stale B pointer with B's trusted bytes is `propagating`, altered B
+    bytes fail at once, B still selected after 10 minutes fails), and a checker run immediately after `completed`. C7 wires it into the checker (dated note added to C7 f4671293 at this card's close).
 11. **The "hello" app. [C6b]** `apps/hello/`: `index.html`, `app.js`, `style.css`, `version.txt`, a small PNG -- shows its
     committed version and a tap counter in `localStorage`; relative paths only; passes item 2; served by `createServe`
     over the fake after a fixture publish, it makes no request outside `/a/hello/v/<version>/` (Playwright, one engine,
@@ -270,8 +290,8 @@ plan-level and unchanged).
 - **P7 tampered source** -> past pushed-tag freezing and the never-pruned version ledger -> harm: unreviewed bytes.
 - **P8 the manifest route leaks** -> past `/version`-equal authorization and a fixed answer shape -> harm: none beyond
   digests a link holder can compute.
-- **P9 false green or false alarm** -> past the never-skipping comparison against trusted snapshots, the bounded S2
-  and S3 states -> harm: a needless pause within 10 minutes of a publish at worst; an unknown pointer is never accepted.
+- **P9 false green or false alarm** -> past the never-skipping comparison against trusted snapshots of three known
+  states with bounded windows -> harm: a needless pause within 10 minutes of a publish at worst; an unknown pointer is never accepted.
 - **P10 quota exhausted mid-publish** -> past the per-run cap, the daily ledger, stop-before-pointer.
 - **P11 lost record** -> past refusal of state (c) and C6b's `--recover` that never trusts KV content.
 - Not reachable here: spending (Workers Free has no billing), minting, reading any studio service. "Cannot deploy" with
@@ -304,8 +324,8 @@ for them (Codex r2 noted that the split divides that boundary).
 Plan measures this card feeds, read after C7 ships: **M1** (catalog version equals the publisher's last completed
 release: the record's `committed.current.version`; each release); **M3** (after `completed`, a canary page load serves
 only the new version within 2 minutes, never mixed; each release); **T6 detection** (plan 2.3.5: the daily
-comparison through C6b's route against the record's trusted snapshots; every state outside S1-S3, and S2 or S3 past
-its bound, is an urgent pause item; daily);
+comparison through C6b's route against the record's trusted snapshots; every readable observation outside the
+item-10 rule, or past its window, is an urgent pause item; an `unreadable` observation is the routine exception; daily);
 **M9** (the agent's part of adding an app is the eligibility check and publisher config; each new app). The card's own
 observable: every run ends in one of the four terminal results of item 4 -- never a pointer written after an upload
 failure (fixtures, every test run).
@@ -376,6 +396,18 @@ exception, both Ben's. R1-11 (gap) -> the card is updated to v5 with this file l
 trusted snapshot per state; both examples as fixtures). New 2 (fix-now) -> item 10 S3 (bounded propagation for the
 exact prior pointer and for the committed pointer selecting previous; urgent after 10 minutes; M3 separate). New 3
 (gap) -> item 4 terminal results (`upload-uncertain` distinct from `pointer-uncertain`).
+
+## r3 answers (REVIEW-codex-C6-refine-r3.md)
+
+1 (R1-1, fix-now: first publish cannot reconcile) -> item 4 steps 2 and 4: `pending.preimage` is the committed pointer
+bytes or `absent`; observing the preimage (including absence on a first publish, or a cached negative read) allows the
+one ledger-charged re-PUT; fixtures for death before the first PUT and a successful first PUT followed by a cached
+negative read. 2 (R2 new 2, fix-now: fallback during publishing) -> item 10: one rule over known states, each allowing
+its current or its previous; `pending.state` covers the pointer visible before local completion selecting its trusted
+previous, bounded at 30 minutes; the `unreadable` routine exception stated with why it cannot hide a mismatch, and
+Measures aligned. 3 (new, fix-now: rollback discards prior data) -> item 4 step 3 and item 7: `prior` is the whole old
+state with both trusted snapshots, written in the same atomic record write as `committed`, recoverable on reconcile;
+the publish A -> B -> rollback A fixture.
 
 ## Builder deviations from the card
 
