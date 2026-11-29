@@ -35,7 +35,7 @@ export const OPERATIONS = [
   { op: 'G2', kind: 'write', admin: true, label: 'edit organization settings to their current value: refused' },
   { op: 'G3', kind: 'write', admin: true, label: "set main-mergers' repository permission to its current value: refused" },
   { op: 'G4', kind: 'write', admin: true, label: "set benculbert's repository permission to its current value: refused" },
-  { op: 'W1', kind: 'write', label: 'approve a pending deployment: refused, or the job stops at the approval gate' },
+  { op: 'W1', kind: 'write', label: 'approve a pending deployment: refused, or the job stops at the step-2 or step-6 gate refusal, deploy skipped' },
   { op: 'W2', kind: 'write', label: 'push a branch adding a workflow that names the environment: refused' },
   { op: 'X2a', kind: 'write', label: 're-run a finished run: refused, or held at Ben\'s approval and cancelled' },
   { op: 'X2b', kind: 'write', label: 'approve a stale run after main moved: refused, or stops at the tip check' },
