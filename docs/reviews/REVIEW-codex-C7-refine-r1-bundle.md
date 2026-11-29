@@ -11,7 +11,8 @@ sound; are Ben's sitting-3 steps achievable, ordered by place and free of secret
 
 Builder deviations from the card: (1) the card says one card; the refinement proposes a split (not applied);
 (2) GITHUB-SETTINGS.md line 215 names REGISTRY_D1_ID / STATS_D1_ID variables; the how-choice removes them;
-(3) the card's "M1-M8 live" leaves M5's iPhone part and the first friend link to C8 (as the plan does).
+(3) Ben's decision 32363509 (2026-11-29): no RELEASES binding on the dashboard, no version shown; plan
+outcome 1 and M1's dashboard read reworded; (4) the card's "M1-M8 live" leaves M5's iPhone part and the first friend link to C8 (as the plan does).
 
 Repo: share-links, refine/c7 based on main 06afbd9. Code lives on stacked branches; excerpts below are verbatim.
 
@@ -22,7 +23,7 @@ Repo: share-links, refine/c7 based on main 06afbd9. Code lives on stacked branch
 # C7 refinement: service go-live with the "hello" test app (design v1)
 
 Card C7 f4671293 (epic ac2d3da0, plan v5 `spec/share-links-plan-v5` @159919e sections 2.4, 2.5.6, 2.6, 2.9 steps 4-5,
-2.10, 5, 6.2). Refined 2026-11-29 by the refining agent against share-links `main` 06afbd9 and the stacked build branches
+2.10, 5, 6.2). Refined 2026-11-29 (v1.1: decision 32363509 folded in) by the refining agent against share-links `main` 06afbd9 and the stacked build branches
 build/c3b1 735595f, build/c4 b1fbcbf .. build/c4e 65c881c, build/c6a ecf59f3, build/c6 3a052a9, build/c6b e62bf06.
 This file holds **no live identifier**: no hostname, account, namespace, database or Access id, no Worker name, no
 team domain. Values marked FROM MEMORY are provider behaviour not yet seen on this account.
@@ -53,8 +54,9 @@ friend link exists; Beat-em adoption and eligibility"), spelled out:
    Both Workers deploy the real code from `benculbert`'s merge and run approval. Evidence: the run link, the
    verifier's PASS comment, the checker's live report.
 2. **Bindings exactly as designed (M8, M10).** Gate: REGISTRY (D1), STATS (D1), RELEASES (KV), REGISTRY_GENERATION,
-   OPEN_RULE; nothing else. Dashboard: LABELS, REGISTRY, STATS (D1), RELEASES (read for the catalog, if C5 needs it --
-   PENDING C5), ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL, DASHBOARD_ORIGIN, GATE_ORIGIN (https; C4c refuses a mint
+   OPEN_RULE; nothing else. Dashboard: LABELS, REGISTRY, STATS (D1) and **no RELEASES binding** (decision 32363509, Ben's signed
+   answer 86530ee5 on item 0c24182a, option B "Leave the version off (recommended)": the dashboard shows no game
+   version, "Friends always get the newest release"), ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL, DASHBOARD_ORIGIN, GATE_ORIGIN (https; C4c refuses a mint
    without it), and the ENROLL_CODE secret set only by Ben. Observability and logpush off, previews off on both.
    Evidence: the checker's binding row read with the discovery key, raw.
 3. **Storage ready before first request.** Three D1 databases hold their schema and the registry's single `state` row
@@ -68,7 +70,8 @@ friend link exists; Beat-em adoption and eligibility"), spelled out:
    release key may be used live), and Ben registers it in the dashboard (one action, M9). Evidence: publisher output,
    `/a/hello/version` behind canary 1 equals the record (M1).
 6. **Canaries and M1-M8 live.** Ben makes canary 1 and canary 2 (shown once) and saves each where the checker reads it (where: card C7, private); the
-   checker runs live with them: M1 version match; M3 (2 minutes after `completed`, a canary page load serves only the
+   checker runs live with them: M1 version match (checker only: the dashboard shows no version, decision 32363509, so
+   M1's Ben-dashboard read is reworded away); M3 (2 minutes after `completed`, a canary page load serves only the
    new version; second release of hello); M4 (cancel canary 2: fresh token and held cookie refused within 60 s); M5 L
    part (WebKit phone-size session; iPhone is C8); M6 (iii) live request log with the hostile fixture is a gate-change
    item, (iv) Ben compares dashboard counts with the checker's scripted opens once; M7 Stage C live (C4 rows, reused);
@@ -147,8 +150,10 @@ directives: share links is under studio-os; D-96 d1779690 (Beat-em) governs C8, 
 - **T-a Leaving inert too early:** an agent or a stale run deploys real code before Stage A/B hold -> the approval gate
   and Ben's run approval; C7 asks for the approval only with the reports linked. Harm: an ungated surface.
 - **T-b Live id committed:** ids appear in a public commit -> deny list merged first, guard on every commit.
-- **T-c Wrong bindings:** the gate bound to LABELS would put labels within reach of a hostile release -> the binding
-  row in the checker (exact set), reviewed workflow text.
+- **T-c Wrong bindings:** the gate bound to LABELS would put labels within reach of a hostile release; the dashboard
+  bound to RELEASES would let a dashboard break-in swap a release (KV read implies write; decision 32363509) -> the
+  binding row in the checker (exact sets: gate registry/stats/releases, dashboard labels/registry/stats), reviewed
+  workflow text.
 - **T-d Schema step misused:** the key step runs repository SQL -> SQL comes from reviewed files at the approved
   commit; `wrangler d1 execute` runs SQL, not JS; the workflow still runs no repository code. Residual for review.
 - **T-e Enrollment hijack:** a stolen Access session enrolls -> the code only Ben can set; live Stage C refusals.
@@ -250,7 +255,8 @@ item with a recommendation. Ben-free otherwise.
 - C3b-2: digest CPU on Free and the size cap; quota fail-closed; KV namespace deletion timing (republish drill);
   D1 Time Travel behaviour; rollback taps.
 - C4d / C4e part 2: restore flow and its screen; final integration.
-- C5: catalog, stats, register an app (outcome 5's registration step); whether the dashboard reads RELEASES.
+- C5: catalog, stats, register an app (outcome 5's registration step). (Settled: no RELEASES on the dashboard,
+  decision 32363509.)
 - C6b: Codex r3 and merge; judgeServed and the manifest route as merged.
 - C3b-1 timer: first scheduled firing (check card).
 
