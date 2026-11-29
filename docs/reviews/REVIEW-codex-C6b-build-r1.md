@@ -1,0 +1,15 @@
+The evidence does **not** establish the full Outcome. Five **fix-now** findings remain:
+
+1. **The checker can downgrade an established mismatch to routine unreadability.** In `scripts/check/served.mjs`, the initial shape check returns `unreadable` before judging a readable pointer. For example, a 200 response containing a foreign pointer and `selected: "2"`, but missing `files`, returns `urgent: false`. Item 10 explicitly requires an unknown pointer to fail immediately despite other unreadable parts. Judge the available pointer before returning unreadable, and add this fixture.
+
+2. **An interrupted recovery upload leaves recovery unable to resume.** In `writer.mjs:recover`, the empty replacement record is saved **before** uploading. If upload returns `upload-uncertain`, the next `recover` refuses because that empty record is considered intact. No pending transaction records the intended recovery release. This breaks recovery precisely when uploads are uncertain. Persist a resumable recovery preparation state, or defer installing the replacement record until the transaction can resume safely.
+
+3. **Recovery’s urgent warning does not survive a crash.** The recovery marker exists only in the returned result; the saved record and pending transaction contain no recovery provenance. If the process dies after saving pending or writing the pointer, a later `reconcile` can complete without the required urgent history warning. Item 9 says recovery is **always** reported urgently. Persist the recovery timestamp and warning obligation, and retain them through reconciliation.
+
+4. **Recovery accepts the sequence from a malformed pointer.** `recover` validates only `p.seq`. A stored `{"seq":41}` therefore produces sequence 42, although item 9 says a malformed pointer counts as zero and is reported. A malformed pointer carrying an exhausted sequence also unnecessarily prevents recovery. Validate the complete pointer shape before using its sequence; add malformed-but-numeric fixtures.
+
+5. **Republish does not recheck every frozen snapshot.** `blobsOf(current, previous)` deduplicates by digest before reading local files, retaining only one snapshot/path for each digest. If both releases share `img/x.png`, corruption in the current frozen copy is skipped when the previous copy supplies that digest. This breaks item 9’s requirement to recheck both releases against their recorded digests. Verify every frozen file first, then deduplicate uploads.
+
+The supplied tests support the normal recovery flows, gate authorization and shared selection, and hello app behavior. Independent `/verify` remains pending. I could not inspect local files or rerun the suite because shell execution failed during sandbox startup; the findings above follow from the supplied code.
+
+Ready to merge: no

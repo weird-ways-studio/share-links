@@ -111,6 +111,10 @@ test('established mismatches come first; unreadable is the routine exception onl
   }
   r = judgeServed(base, obs(P('2', '1', 2), '2', { status: { 'a.js': 503 } }), later);
   assert.deepEqual([r.state, r.urgent], ['unreadable', false]);
+  r = judgeServed(base, { status: 200, json: { pointer: P('X', '2', 3), selected: '2' }, assets: {} }, later);
+  assert.deepEqual([r.state, r.urgent], ['fail', true], 'a foreign pointer with the file list missing (r1)');
+  r = judgeServed(base, { status: 200, json: { pointer: P('2', '1', 2), selected: '2' }, assets: {} }, later);
+  assert.deepEqual([r.state, r.urgent], ['unreadable', false], 'a known pointer with the file list missing');
   r = judgeServed(base, { status: 503, json: null, assets: {} }, later);
   assert.deepEqual([r.state, r.urgent], ['unreadable', false]);
 });

@@ -24,7 +24,12 @@ function validState(t) { // a trusted state: its pointer bytes agree with its tw
 }
 const validRecord = (r, app) => r?.app === app && (r.committed === null || validState(r.committed)) && (r.prior === null || validState(r.prior))
   && (r.completed === null || isInt(r.completed)) && (r.pending === null || (validState(r.pending?.state) && isInt(r.pending.started)
-  && (r.pending.preimage === null || r.pending.preimage === r.committed?.pointer || (r.committed === null && isStr(r.pending.preimage)))));
+  && (r.pending.preimage === null || r.pending.preimage === r.committed?.pointer || (r.committed === null && isStr(r.pending.preimage)))))
+  && (r.recovery === undefined || (isInt(r.recovery.at) && isStr(r.recovery.note) && isInt(r.recovery.seq) && r.recovery.seq > 0
+    && (r.recovery.preimage === null || isStr(r.recovery.preimage)) && typeof r.recovery.reported === 'boolean'));
+// A stored pointer is well formed only with exactly these three fields (recover reads nothing else from it).
+const wellFormed = (p) => p && typeof p === 'object' && Object.keys(p).sort().join() === 'current,previous,seq' && isStr(p.current)
+  && (p.previous === null || isStr(p.previous)) && isInt(p.seq);
 const blobsOf = (...snaps) => new Map(snaps.filter(Boolean).flatMap((s) => Object.entries(s.files).map(([p, f]) => [f.sha256, [s, p]])));
 
 export function createWriter({ state, kv, reserve, lock, now, sleep }) {
@@ -59,8 +64,12 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
 
   async function finish(rec) {
     Object.assign(rec, { prior: rec.committed, committed: rec.pending.state, pending: null, completed: now() });
-    save(rec);
     const done = { result: 'completed', version: rec.committed.current.version, seq: JSON.parse(rec.committed.pointer).seq };
+    if (rec.recovery && !rec.recovery.reported) { // whoever finishes a recovery reports it, even after a crash
+      Object.assign(done, { urgent: true, reason: `URGENT: publisher record rebuilt at ${new Date(rec.recovery.at).toISOString()} (${rec.recovery.note}); history before it unverified` });
+      rec.recovery.reported = true; // in the same atomic save as the commit (residual: a crash before printing)
+    }
+    save(rec);
     try { prune(rec); } catch (e) { done.reason = `retention failed (the release is complete): ${e.message}`; }
     return done;
   }
@@ -84,6 +93,9 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
   // Uploads each snapshot's blobs and manifest (absent ones only), reading each back; bytesOf(snapshot, path) gives the
   // trusted local bytes. Returns null, or the upload-uncertain result (no pointer written).
   async function upload(app, snaps, bytesOf) {
+    for (const s of snaps.filter(Boolean)) { // every frozen file of every snapshot is checked, before any dedup
+      for (const [p, f] of Object.entries(s.files)) if (sha(bytesOf(s, p)) !== f.sha256) throw new Refused(`frozen ${p} of ${s.version} changed on disk`);
+    }
     const items = [...blobsOf(...snaps)].map(([h, [s, p]]) => [`blob/${h}`, bytesOf(s, p), p]);
     for (const s of snaps.filter(Boolean)) items.push([`app/${app}/v/${s.version}`, Buffer.from(manifestOf(s))]);
     for (const [key, bytes, p] of items) {
@@ -180,21 +192,25 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
     recover: (rel) => locked(rel.app, async () => {
       let rec = null;
       try { rec = load(rel.app); } catch { /* damaged: recovered below */ }
-      if (rec) throw new Refused('the record is intact: use publish');
+      if (rec && !(rec.committed === null && rec.recovery)) throw new Refused('the record is intact: use publish');
+      if (rec?.pending) return (await reconcile(rec)) ?? { result: 'completed' }; // an interrupted recovery finishes
       const snap = { version: rel.version, files: rel.files, commit: rel.commit, created: rel.created };
       if (manifestOf(snap) !== rel.manifest) throw new Refused('the frozen manifest does not match its files');
       preflight(blobsOf(snap).size + 2);
-      const seen = await kv.get(ptrKey(rel.app));
-      let seen_seq = 0, note = 'no stored pointer';
-      try { const p = JSON.parse(seen); if (isInt(p.seq)) { seen_seq = p.seq; note = `stored seq ${p.seq}`; } else note = 'malformed stored pointer'; } catch { if (seen) note = 'malformed stored pointer'; }
-      if (seen_seq >= Number.MAX_SAFE_INTEGER - 1) throw new Refused('the stored seq is exhausted');
-      if (fs.existsSync(recFile(rel.app))) fs.renameSync(recFile(rel.app), `${recFile(rel.app)}.damaged-${now()}`);
-      rec = { app: rel.app, committed: null, prior: null, pending: null, completed: null };
-      save(rec);
+      if (!rec) { // first attempt: observe the stored pointer once, then record the recovery before any write
+        const seen = await kv.get(ptrKey(rel.app));
+        let p = null; try { p = JSON.parse(seen); } catch { /* malformed */ }
+        const ok = wellFormed(p), seq = ok ? p.seq : 0;
+        if (ok && seq >= Number.MAX_SAFE_INTEGER - 1) throw new Refused('the stored seq is exhausted');
+        if (fs.existsSync(recFile(rel.app))) fs.renameSync(recFile(rel.app), `${recFile(rel.app)}.damaged-${now()}`);
+        const note = !seen ? 'no stored pointer' : ok ? `stored seq ${seq}` : 'malformed stored pointer';
+        rec = { app: rel.app, committed: null, prior: null, pending: null, completed: null,
+          recovery: { at: now(), note, seq: seq + 1, preimage: seen ? seen.toString() : null, reported: false } };
+        save(rec);
+      }
       const up = await upload(rel.app, [snap], (s, p) => fs.readFileSync(path.join(rel.dir, p)));
-      if (up) return up;
-      const r = await transaction(rec, { pointer: pointerBytes(rel.version, null, seen_seq + 1), current: snap, previous: null }, seen ? seen.toString() : null);
-      return { ...r, urgent: true, reason: `URGENT: publisher record rebuilt at ${new Date(now()).toISOString()} (${note}); history before it unverified` };
+      if (up) return up; // the recovery stays recorded; recover again to resume
+      return transaction(rec, { pointer: pointerBytes(rel.version, null, rec.recovery.seq), current: snap, previous: null }, rec.recovery.preimage);
     }),
     rollback: (app) => locked(app, () => withRecord(app, async (rec) => {
       const prev = rec.committed?.previous;

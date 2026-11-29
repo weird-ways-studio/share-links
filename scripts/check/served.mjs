@@ -16,9 +16,8 @@ export function judgeServed(record, obs, now) {
   const fail = (why) => ({ state: 'fail', urgent: true, why });
   if (record.pending && now - record.pending.started >= PENDING_WINDOW) return fail('stale publish transaction');
   const j = obs.status === 200 ? obs.json : null;
-  if (!j?.pointer || typeof j.selected !== 'string' || !j.files || typeof j.files !== 'object') {
-    return { state: 'unreadable', urgent: false, why: 'the manifest route could not be read' };
-  }
+  const unread = (why) => ({ state: 'unreadable', urgent: false, why });
+  if (!j?.pointer || typeof j.pointer !== 'object') return unread('the manifest route could not be read');
   const bytes = JSON.stringify({ current: j.pointer.current, previous: j.pointer.previous, seq: j.pointer.seq });
   const fresh = record.completed !== null && now - record.completed < PROPAGATION_WINDOW;
   const known = [['committed', record.committed, true], ['pending', record.pending?.state, !!record.pending], ['prior', record.prior, fresh]];
@@ -26,6 +25,7 @@ export function judgeServed(record, obs, now) {
   if (!hit) return fail('the served pointer is not one this publisher wrote: pause the app');
   const [name, s, inWindow] = hit;
   if (!inWindow) return fail(`the ${name} pointer is still served after its window`);
+  if (typeof j.selected !== 'string' || !j.files || typeof j.files !== 'object') return unread('the selected release could not be read');
   const snap = [s.current, s.previous].find((x) => x?.version === j.selected);
   if (!snap) return fail('the selected version is not the pointer\'s current or previous');
   const fallback = snap === s.previous;
@@ -37,7 +37,7 @@ export function judgeServed(record, obs, now) {
     if (a?.status !== 200 || !a.bytes) { unreadable++; continue; }
     if (a.bytes.length !== f.size || sha(a.bytes) !== f.sha256) return fail(`served ${p} differs from the trusted snapshot: pause the app`);
   }
-  if (unreadable) return { state: 'unreadable', urgent: false, why: `${unreadable} listed files could not be read` };
+  if (unreadable) return unread(`${unreadable} listed files could not be read`);
   return name === 'committed' && !fallback ? { state: 'pass', urgent: false, why: 'pointer, files and bytes match' }
     : { state: 'propagating', urgent: false, why: `${name} state${fallback ? ', previous selected' : ''}, inside its window` };
 }

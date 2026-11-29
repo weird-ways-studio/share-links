@@ -122,6 +122,43 @@ test('recover ignores a hostile stored pointer for content, reports a malformed 
   assert.match((await w.recover(release('5'))).reason, /seq is exhausted/);
 });
 
+test('recover: an uncertain upload resumes on the next recover; a crash after the PUT still reports urgent on reconcile (r1)', async () => {
+  fs.rmSync(recFile());
+  const r3 = release('3');
+  kv.stale = (k) => (k.startsWith('blob/') && kv.m.get(k)?.toString() === 'v3' ? null : undefined);
+  assert.equal((await w.recover(r3)).result, 'upload-uncertain');
+  assert.equal(rec().recovery.seq, 3);
+  kv.stale = () => undefined;
+  kv.after = (k) => { if (k === 'app/hello/pointer') throw new Error('lost response'); };
+  assert.equal((await w.recover(r3)).result, 'pointer-uncertain', 'resumed: not refused as an intact record');
+  kv.after = () => {};
+  const r = await w.reconcile('hello');
+  assert.equal(r.result, 'completed'); assert.equal(r.urgent, true); assert.match(r.reason, /^URGENT: publisher record rebuilt/);
+  assert.equal(rec().recovery.reported, true);
+  assert.equal((await w.reconcile('hello')).urgent, undefined, 'reported once');
+  assert.deepEqual(ptr(), { current: '3', previous: null, seq: 3 });
+});
+
+test('recover reads a seq only from a well-formed pointer (r1)', async () => {
+  for (const [bytes, seq] of [['{"seq":41}', 1], [JSON.stringify({ seq: Number.MAX_SAFE_INTEGER }), 1], [JSON.stringify({ current: 'x', previous: null, seq: 7, extra: 1 }), 1]]) {
+    fs.rmSync(recFile(), { force: true }); fs.rmSync(path.join(state, 'record'), { recursive: true, force: true });
+    kv.m.set('app/hello/pointer', Buffer.from(bytes));
+    const v = String(10 + seq + Math.floor(Math.random() * 1e6));
+    const r = await w.recover(release(v));
+    assert.equal(r.result, 'completed', bytes); assert.match(r.reason, /malformed stored pointer/, bytes);
+    assert.equal(ptr().seq, seq, bytes);
+  }
+});
+
+test('republish rechecks every frozen file of both releases, even a blob they share (r1)', async () => {
+  wipe();
+  fs.writeFileSync(path.join(state, 'frozen/hello/2/img/x.png'), 'XXX'); // shared with release 1, which is intact
+  kv.puts = [];
+  const r = await w.republish('hello');
+  assert.equal(r.result, 'refused'); assert.match(r.reason, /frozen img\/x\.png of 2 changed on disk/);
+  assert.equal(kv.puts.length, 0);
+});
+
 test('recover refuses while the record is intact', async () => {
   kv.puts = [];
   assert.match((await w.recover(release('3'))).reason, /record is intact: use publish/);
