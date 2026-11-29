@@ -1,11 +1,11 @@
-<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v5, 2026-11-28.
-v5 answers Codex r4 (REVIEW-codex-C4-refine-r4.md, 2 fix-now; section 13; UNREVIEWED: r4 was the fourth round). v4 answered Codex r3 (REVIEW-codex-C4-refine-r3.md, 4 fix-now; section 12). v3 answered Codex r2 (REVIEW-codex-C4-refine-r2.md, 7 fix-now; section 11) and records Ben's approval of mockup v2
+<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v6, 2026-11-28.
+v6 answers Codex r5 (REVIEW-codex-C4-refine-r5.md, 1 fix-now; section 14; UNREVIEWED). v5 answered Codex r4 (REVIEW-codex-C4-refine-r4.md, 2 fix-now; section 13; UNREVIEWED: r4 was the fourth round). v4 answered Codex r3 (REVIEW-codex-C4-refine-r3.md, 4 fix-now; section 12). v3 answered Codex r2 (REVIEW-codex-C4-refine-r2.md, 7 fix-now; section 11) and records Ben's approval of mockup v2
 (chat 2026-11-28: "This looks much better. Let's roll with it"; item e5e94226 closed).
 v1 (de67514) went to Codex r1 (REVIEW-codex-C4-refine-r1.md, 9 fix-now); v2 answers every r1 finding (section 10)
 and moves the UI contract to the v2 mockup (Ben's feedback "It feels like a lot. Could it be a simpler cleaner
 Design?"; not yet approved). Written early, before C3b-1 and C3b-2 close; the build Start step (playbook.sprint
 step 1) re-checks every line against the state at that time. -->
-# C4 refinement: dashboard core (v5)
+# C4 refinement: dashboard core (v6)
 
 Card C4 (8c381156), kind build, epic ac2d3da0. Plan: studio-os `docs/specifications/beat-em-share/PLAN-ac2d3da0-v5.md`
 on branch `spec/share-links-plan-v5` @159919e (v5 with the v5.1 section 12 changes; v5.2 is the C3a and C3b splits,
@@ -78,7 +78,8 @@ headers, body) for the leak checks of outcome 9.
 6. **A registry restore cannot resurrect a link** (registry restored, labels database intact: the only restore C4
    covers). Evidence: the real gate code against a SQLite registry through the restore protocol of 3.1, with a crash
    and restart at every phase, two restore cycles in a row, a stale reconcile or reopen request from an earlier
-   phase or flow, an earlier flow's re-close and then reopen statements delayed until a later flow is closed, before and after its restore (they open nothing), any action attempted while a flow is `reopening` (refused), a
+   phase or flow, an earlier flow's re-close and then reopen statements delayed until a later flow is closed, before and after its restore (they open nothing), any action attempted while a flow is `reopening` (refused), a crash in `closing` before the close statement runs
+   (the restart retries the close and reports neither reconciliation nor `open`), a
    cancel committed just before the reopen claim with its registry write stalled (forces another reconcile), a cancel
    attempted while the flow is `reopening` (refused, no journal entry), a cancel after `open` (ordinary), a delayed
    same-flow re-close after a successful reopen, with a restart and a lost acknowledgement (it changes nothing; the
@@ -207,7 +208,11 @@ page (C5); the publisher (C6); iPhone persistence (C8).
   | re-close after restore (4) | `SET closed = 1, maint_flow = F WHERE id = 1 AND (maint_flow < F OR (maint_flow = F AND generation <> T))` | cannot overwrite a newer fence, and cannot undo this flow's own completed reopen (after reopen `generation = T`) |
   | reopen (5) | `SET generation = T, closed = 0 WHERE id = 1 AND closed = 1 AND maint_flow = F AND generation <> T` | matches only while this flow's fence holds |
 
-  Retries read the row back, and every reachable state has one answer: `maint_flow = F, generation = T, closed = 0`
+  Recovery dispatches on the phase recorded in `restore_flows` first, then the registry row: in `closing`, retry
+  the close statement and finish its 60 s wait and read-back (nothing later is attempted or reported); in `closed`
+  or `generation_raised`, wait for Ben's step; in `restored` or `reconciled`, the read-back below applies; in
+  `reopening`, retry the fenced reopen. Within `restored`, `reconciled` and `reopening`, every reachable registry
+  state has one answer: `maint_flow = F, generation = T, closed = 0`
   = reopened (phase becomes `open`); `maint_flow = F, generation <> T, closed = 1` = closed by this flow (resume
   the recorded phase); `maint_flow = F, generation = T, closed = 1` is unreachable by the fences above (a test
   asserts it never appears); `maint_flow < F` = restored row not yet re-closed (resume step 4); `maint_flow > F`
@@ -489,6 +494,15 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
 | 1 | fix-now | Re-close predicate `maint_flow < F OR (maint_flow = F AND generation <> T)` cannot undo a completed reopen; every reachable read-back state mapped to one answer; `g0` dropped; same-flow delayed re-close test |
 | 2 | fix-now | Completion criterion is "every run finished or cancelled, then address off again and refusal verified"; the route-off stop is always reported "unconfirmed" because no held access proves a submitted deployment will not finish later; the durable stop is Pause everything; C7 drill covers both orderings |
 | 3 | gap | Outcome 6 distinguishes pre-claim, during-`reopening` and post-`open` cancels |
+
+## 14. Codex r5 findings and answers (unreviewed)
+
+| # | Class | Answer |
+|---|---|---|
+| 1 | fix-now | Recovery dispatches on the recorded phase first; the registry read-back map applies only from `restored` on; crash-in-`closing` test (outcome 6). C4d's own refinement and review re-check this |
+| 2 | drift | Renew: decision 5713a8d9 records the UI scope "no Renew" but not an explicit amendment of outcome 4 / M4; raised for Ben's explicit confirmation (coordinator). Until then C4c builds no renew and its card says so |
+| 3 | gap | Launch and exception authority rest on Ben's words held by the coordinator (recorded on each card with that limit); each card keeps its own refinement and review gates |
+| 4 | gap | C4a's card fields reconciled with v5/v6 (pin change in C4; split applied) |
 
 Refined 2026-11-28 against share-links@06afbd9 (main), studio-os@7bb5402 (main), plan spec/share-links-plan-v5@159919e,
 front-desk@528b285 (patterns only), mockup v2 (scratch copy, 2026-11-28).
