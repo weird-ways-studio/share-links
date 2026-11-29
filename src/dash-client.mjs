@@ -26,10 +26,14 @@ export function client() {
   async function api(path, body) {
     try {
       const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
-      return { status: r.status, ...(await r.json().catch(() => ({ ok: false, why: 'unavailable' }))) };
+      const j = await r.json().catch(() => ({ ok: false, why: r.status === 403 ? 'signin' : 'unavailable' })); // 403 text: Access ended
+    return { status: r.status, ...j };
     } catch { return { status: 0, ok: false, why: 'offline' }; }
   }
-  const fail = (why) => el('p', { cls: 'err' }, why === 'offline' ? 'No connection. Try again.' : 'That did not work. Try again.');
+  const failText = (why) => ({ offline: 'No connection. Try again.', signin: 'Your sign-in has ended. Reload the page to sign in again.' })[why]
+    || 'That did not work. Try again.';
+  const fail = (why) => el('p', { cls: 'err' }, failText(why));
+  function say(why, text) { main().querySelector('.err')?.remove(); main().append(el('p', { cls: 'err' }, text || failText(why))); }
   const u2b = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const b2u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -42,7 +46,8 @@ export function client() {
     const out = [top(null, lnk('Menu', () => menu(true))), el('h1', {}, 'Apps')];
     if (!r.ok) out.push(fail(r.why));
     else if (r.passkeys.count === 0) out.push(el('div', { cls: 'banner' }, 'No passkey yet. Every change needs one.', btn('full', 'Add your passkey', () => enroll('add'))));
-    if (r.paused) out.push(el('div', { cls: 'banner' }, 'Everything is paused. Friends see "not available".', btn('full quiet', 'Un-pause', pause)));
+    if (!r.pause_confirmed) out.push(el('div', { cls: 'banner' }, `${r.paused ? 'Pause' : 'Un-pause'} saved, not confirmed yet. It retries each time you open this page.`));
+    else if (r.paused) out.push(el('div', { cls: 'banner' }, 'Everything is paused. Friends see "not available".', btn('full quiet', 'Un-pause', pause)));
     out.push(el('p', { cls: 'sub' }, 'Tap an app to see its links.'));
     for (const a of r.apps || []) out.push(el('div', { cls: 'app' },
       el('div', { cls: 'nm', on: () => links(a.app) }, el('b', {}, a.app), el('small', {}, a.active ? `${a.active} active link${a.active > 1 ? 's' : ''}` : 'No links yet')),
@@ -60,12 +65,12 @@ export function client() {
     if (!r.links.length) out.push(el('p', { cls: 'sub' }, 'No links yet.'), btn('full', 'New link', () => newLink(app)));
     for (const l of live) {
       const note = { active: `Ends ${day(l.expires_at)}`, ended: `Ended ${day(l.expires_at)}`, not_confirmed: 'Cancel not confirmed yet' }[l.state];
-      out.push(el('div', { cls: 'row' }, el('div', { cls: 'tx' }, el('b', {}, l.label), el('small', {}, r.paused && l.state === 'active' ? `Paused · ${note}` : note)),
+      out.push(el('div', { cls: 'row' }, el('div', { cls: 'tx' }, el('b', {}, l.label), el('small', {}, r.paused && r.pause_confirmed && l.state === 'active' ? `Paused · ${note}` : note)),
         l.state === 'active' ? el('button', { cls: 'x', type: 'button', on: () => cancel(app, l) }, 'Cancel') : null));
     }
     if (gone.length) out.push(el('details', {}, el('summary', {}, `Cancelled (${gone.length})`),
       ...gone.map((l) => el('div', { cls: 'row' }, el('div', { cls: 'tx' }, el('b', {}, l.label), el('small', {}, 'Cancelled'))))));
-    out.push(el('div', { cls: 'foot' }, lnk('What do these mean?', mean)));
+    out.push(el('div', { cls: 'foot' }, lnk('What do these mean?', () => mean(() => links(app)))));
     main().replaceChildren(...out);
   }
 
@@ -79,7 +84,8 @@ export function client() {
     ends();
     show(top(lnk('Close', () => links(app))), el('h1', {}, 'New link'), el('p', { cls: 'sub' }, app),
       el('label', { for: 'who' }, 'Who is it for?'), who, el('label', {}, 'How long?'), chips, note,
-      btn('full', 'Make link', () => who.value.trim() && sign('mint', { app, label: who.value, days }, (r) => once(r, app, who.value, days), () => newLink(app))));
+      btn('full', 'Make link', () => (who.value.trim() ? sign('mint', { app, label: who.value.trim(), days }, (r) => once(r, app, who.value.trim(), days),
+        () => newLink(app)) : say(null, 'Type who it is for.'))));
   }
 
   function words(action) {
@@ -91,15 +97,17 @@ export function client() {
 
   // Ask the server for a challenge over this exact action, show the action in plain words, then sign it.
   async function sign(kind, fields, done, back) {
+    const v0 = view;
     const c = await api('/api/challenge', { kind, fields });
-    if (!c.ok) return main().append(fail(c.why));
+    if (v0 !== view) return; // Ben moved on while it loaded
+    if (!c.ok) return say(c.why);
     const v = show(center('👤', 'Confirm with Face ID', words(c.action)),
       btn('full', 'Use Face ID', async () => {
         let cred;
         try {
           cred = await navigator.credentials.get({ publicKey: { ...c.options, challenge: u2b(c.options.challenge),
             allowCredentials: c.options.allowCredentials.map((k) => ({ ...k, id: u2b(k.id) })) } });
-        } catch { return main().append(fail('cancelled')); }
+        } catch { return say(null, 'Face ID was cancelled. Try again.'); }
         const p = cred.response;
         const r = await api('/api/act', { kind, fields, challengeId: c.id, response: { id: cred.id, rawId: b2u(cred.rawId), type: cred.type,
           clientExtensionResults: {}, response: { authenticatorData: b2u(p.authenticatorData), clientDataJSON: b2u(p.clientDataJSON),
@@ -110,8 +118,10 @@ export function client() {
   }
 
   function once(r, app, label, days) {
-    if (!r.ok) return show(center('!', 'No link shown', r.why === 'not_confirmed' ? 'Not confirmed. If you did not see a link, cancel it and make a new one.'
-      : 'No link was made. Try again.'), btn('full quiet', 'Back to links', () => links(app)));
+    // Only a definite refusal (403) or a refused registry insert means no link exists; anything else may have made one.
+    const none = r.status === 403 || (r.status === 200 && r.why === 'not_made');
+    if (!r.ok) return show(center('!', 'No link shown', none ? 'No link was made. Try again.'
+      : 'Not confirmed. If you did not see a link, cancel it and make a new one.'), btn('full quiet', 'Back to links', () => links(app)));
     const copy = btn('full', 'Copy link', async () => { await navigator.clipboard.writeText(r.link); copy.textContent = 'Copied'; });
     show(center('✓', 'Link ready', `${app} for ${label} · ${days} days`), el('div', { cls: 'code' }, r.link), copy,
       el('p', { cls: 'note' }, 'Shown once. Copy it now or cancel it and make a new one.'), el('div', { cls: 'foot' }, lnk('Done', () => links(app))));
@@ -119,7 +129,8 @@ export function client() {
 
   function cancel(app, l) {
     const after = (r) => show(r.ok && r.confirmed ? center('✓', 'Cancelled', 'Stops working within about a minute.')
-      : r.ok ? center('…', 'Not confirmed yet', 'Saved; the switch-off has not landed. This page retries each time you open it.') : fail(r.why),
+      : r.ok ? center('…', 'Not confirmed yet', 'Saved; the switch-off has not landed. This page retries each time you open it.')
+        : r.status === 403 ? center('!', 'Not cancelled', failText(r.why)) : center('?', 'Not sure it was saved', 'Open the list to check.'),
     btn('full quiet', 'Back to links', () => links(app)));
     show(top(lnk('‹ Back', () => links(app))), el('h1', {}, `Cancel ${l.label}?`),
       el('p', { cls: 'sub' }, 'It stops working within about a minute. This can\'t be undone; make a new link to let them back in.'),
@@ -128,8 +139,10 @@ export function client() {
 
   function pause() {
     const on = !data.paused;
-    const after = (r) => show(center('❙❙', r.ok && r.confirmed ? (on ? 'Paused' : 'Un-paused') : 'Not confirmed yet',
-      on ? 'Links stop within about a minute.' : 'Links work again within about a minute.'), btn('full quiet', 'Done', home));
+    const after = (r) => show(r.ok && r.confirmed ? center('❙❙', on ? 'Paused' : 'Un-paused', on ? 'Links stop within about a minute.' : 'Links work again within about a minute.')
+      : r.ok ? center('…', 'Not confirmed yet', 'Saved; it has not reached the gate yet. This page retries each time you open it.')
+        : r.status === 403 ? center('!', 'Nothing changed', failText(r.why)) : center('?', 'Not sure it was saved', 'Open Apps to check.'),
+    btn('full quiet', 'Done', home));
     show(top(lnk('‹ Apps', home)), el('h1', {}, on ? 'Pause everything' : 'Un-pause everything'),
       el('p', { cls: 'sub' }, on ? 'Every link stops within about a minute. Nothing is deleted. Un-pause with Face ID.' : 'Every link that has not ended works again.'),
       btn('full dark', on ? 'Pause everything' : 'Un-pause', () => sign(on ? 'pause' : 'unpause', {}, after, pause)));
@@ -142,14 +155,15 @@ export function client() {
     const step1 = () => show(...head, bar(1), el('p', { cls: 'sub' }, lost
       ? 'Replaces all your passkeys. Links already sent keep working. If someone may have the phone, sign it out of your password manager first. To stop every link at once without a passkey, use the stop steps in your go-live sheet.'
       : 'Every change needs Face ID, so a stolen sign-in alone can\'t change anything.'),
-    btn('full', lost ? 'Start recovery' : 'Get a code', async () => { const r = await api('/api/enroll/start', { mode }); r.ok ? step2(r) : main().append(fail(r.why)); }));
+    btn('full', lost ? 'Start recovery' : 'Get a code', async () => { const v0 = view; const r = await api('/api/enroll/start', { mode }); if (v0 === view) r.ok ? step2(r) : say(r.why); }));
     const step2 = (req) => {
       const copy = btn('full quiet', 'Copy code', async () => { await navigator.clipboard.writeText(req.code); copy.textContent = 'Copied'; });
       show(...head, bar(2), el('p', { cls: 'sub' }, 'One-time code, 30 minutes, one use.'), el('div', { cls: 'code' }, req.code), copy,
         el('p', { cls: 'note' }, 'In Cloudflare, set the secret ENROLL_CODE to this code. Paste it only there, never into a chat.'),
         btn('full', 'I saved it', async () => {
+          const v0 = view;
           const c = await api('/api/enroll/challenge', { requestId: req.id });
-          c.ok ? step3(req, c) : main().append(el('p', { cls: 'err' }, 'The code is not set yet, or does not match. Check the secret, then tap I saved it again.'));
+          if (v0 === view) c.ok ? step3(req, c) : say(c.why, 'The code is not set yet, or does not match. Check the secret, then tap I saved it again.');
         }));
     };
     const step3 = (req, c) => show(...head, bar(3), el('p', { cls: 'sub' }, lost ? 'On your new phone, create a new passkey.' : 'Create the passkey on this phone.'),
@@ -159,20 +173,22 @@ export function client() {
         try {
           cred = await navigator.credentials.create({ publicKey: { ...o, challenge: u2b(o.challenge), user: { ...o.user, id: u2b(o.user.id) },
             excludeCredentials: o.excludeCredentials.map((k) => ({ ...k, id: u2b(k.id) })) } });
-        } catch { return main().append(fail('cancelled')); }
+        } catch { return say(null, 'Face ID was cancelled. Try again.'); }
+        const v0 = view;
         const r = await api('/api/enroll/complete', { requestId: req.id, response: { id: cred.id, rawId: b2u(cred.rawId), type: cred.type,
           clientExtensionResults: {}, response: { clientDataJSON: b2u(cred.response.clientDataJSON), attestationObject: b2u(cred.response.attestationObject),
             transports: cred.response.getTransports ? cred.response.getTransports() : [] } } });
+        if (v0 !== view) return;
         show(r.ok ? center('✓', lost ? 'Done' : 'Passkey added', lost ? 'Your old passkeys are refused from now on.' : 'You can now make links.') : center('!', 'Not added', 'Start again.'),
-          el('p', { cls: 'note' }, 'Now delete the ENROLL_CODE secret in Cloudflare; it is used up.'), btn('full quiet', 'Go to my apps', home));
+          r.ok ? el('p', { cls: 'note' }, 'Now delete the ENROLL_CODE secret in Cloudflare; it is used up.') : null, btn('full quiet', 'Go to my apps', home));
       }));
     step1();
   }
 
-  function mean() {
+  function mean(back = home) {
     const d = [['Opened', 'Someone arrived from outside the app. Repeat visits count.'], ['Days active', 'Days with at least one open, counted in UTC.'],
       ['Previews', 'Chat apps fetch links to draw a preview. Counted apart, never as opens.'], ['May be incomplete', 'A count failed that day, so the real number could be higher.']];
-    show(top(lnk('‹ Apps', home)), el('h1', {}, 'What these mean'), el('dl', {}, ...d.flatMap(([t, x]) => [el('dt', {}, t), el('dd', {}, x)])));
+    show(top(lnk('‹ Back', back)), el('h1', {}, 'What these mean'), el('dl', {}, ...d.flatMap(([t, x]) => [el('dt', {}, t), el('dd', {}, x)])));
   }
 
   function menu(open) {

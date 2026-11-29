@@ -10,7 +10,9 @@ export const PAGE_HTML = `<!doctype html>
 <body><div class="phone"><div id="menu" hidden></div><main id="main"></main></div></body></html>
 `;
 
-export const PAGE_JS = `(${client.toString()})();\n`;
+// The Worker bundler keeps function names by wrapping them in a __name(fn, name) helper that lives in the Worker
+// bundle, not in this served text; this identity shim makes the served script run either way (test: bundled build).
+export const PAGE_JS = `var __name = (f) => f;\n(${client.toString()})();\n`;
 
 export const PAGE_CSS = `:root{--bg:#fff;--soft:#f5f4f1;--ink:#17181a;--mute:#6c7076;--line:#ecebe7;--acc:#0f6e66;--on:#fff;--dark:#17181a}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121314;--soft:#1c1d1f;--ink:#f1f1f2;--mute:#9a9ea5;--line:#2a2b2e;--acc:#5fcfc3;--on:#0c1514;--dark:#f1f1f2}}
@@ -21,11 +23,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,
 section{display:none}section.on{display:block}
 .top{display:flex;justify-content:space-between;align-items:center;min-height:48px;margin-top:4px}
 .top a,.link{color:var(--acc);font-weight:600;cursor:pointer;text-decoration:none;font-size:16px;padding:10px 0;min-height:44px;display:inline-flex;align-items:center}
-h1{font-size:30px;line-height:1.1;margin:10px 0 6px;letter-spacing:-.02em;font-weight:700}
+h1{overflow-wrap:anywhere;font-size:30px;line-height:1.1;margin:10px 0 6px;letter-spacing:-.02em;font-weight:700}
 .sub{color:var(--mute);font-size:15px;margin:0 0 14px}
 .app{display:flex;align-items:center;gap:12px;min-height:76px;border-top:1px solid var(--line)}
 .app:first-of-type{border-top:0}
-.app .nm{flex:1;cursor:pointer}.app b{display:block;font-size:19px}
+.app .nm{flex:1;min-width:0;overflow-wrap:anywhere;cursor:pointer}.app b{display:block;font-size:19px}
 .app small,.row small{color:var(--mute);font-size:14px}
 .btn{border:0;border-radius:14px;background:var(--acc);color:var(--on);font-weight:600;font-size:17px;font-family:inherit;min-height:52px;padding:0 18px;cursor:pointer}
 .btn.full{width:100%;margin-top:16px}
@@ -33,7 +35,7 @@ h1{font-size:30px;line-height:1.1;margin:10px 0 6px;letter-spacing:-.02em;font-w
 .btn.quiet{background:var(--soft);color:var(--ink)}
 .btn.dark{background:var(--dark);color:var(--bg)}
 .row{display:flex;align-items:center;gap:10px;min-height:68px;border-top:1px solid var(--line);padding:8px 0}
-.row .tx{flex:1;min-width:0}.row b{display:block;font-weight:600}
+.row .tx{flex:1;min-width:0;overflow-wrap:anywhere}.row b{display:block;font-weight:600}
 .x{background:none;border:0;color:var(--mute);font-size:15px;font-family:inherit;min-height:44px;padding:0 4px;cursor:pointer}
 .tag{font-size:11px;color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin-left:6px;white-space:nowrap;vertical-align:1px}
 .more{display:flex;justify-content:space-between;align-items:center;min-height:60px;border-top:1px solid var(--line);cursor:pointer;font-size:17px}

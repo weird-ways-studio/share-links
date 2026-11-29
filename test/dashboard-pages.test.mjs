@@ -3,6 +3,8 @@
 // signed Access token to every request. Chromium runs every flow with a virtual passkey (CDP WebAuthn); WebKit has no
 // virtual authenticator in Playwright, so it renders every screen that needs no passkey ceremony (its passkey flows
 // are unproven here; Ben's iPhone at go-live is the WebKit evidence). Any page error or console error fails.
+// The router under test is a bundled build made the way the Worker bundler makes it (esbuild, names kept, worker
+// conditions), so the served /app.js is the bundled text, not the source (Fable build review r1 F1).
 // Screenshots go to $C4E_SHOTS when set (for review). SKIP_BROWSER=1 skips (development only: UNPROVEN).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +14,7 @@ import { mkdtempSync, readFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
-import { createDashboard } from '../src/dashboard.mjs';
+import esbuild from 'esbuild';
 import { FakeD1 } from './fake-d1.mjs';
 import { loadPlaywright } from './hostile/harness.mjs';
 
@@ -20,9 +22,22 @@ const root = new URL('../', import.meta.url);
 const TEAM = 'team.example.test';
 const BEN = ['ben', 'example.test'].join('@');
 const HOSTILE = '<img src=x onerror=alert(1)>Sam';
+const HOSTILE2 = '</script><script>alert(2)</script>';
+const LONG = 'W'.repeat(60); // one unbroken word, the longest label allowed
+let bundled; // the dashboard as the Worker bundler builds it, made once
+async function dashboard() {
+  if (!bundled) {
+    const out = join(mkdtempSync(join(tmpdir(), 'c4e-bundle-')), 'dashboard.mjs');
+    await esbuild.build({ entryPoints: [new URL('src/dashboard.mjs', root).pathname], bundle: true, format: 'esm', keepNames: true,
+      platform: 'browser', conditions: ['workerd', 'worker', 'browser'], outfile: out, logLevel: 'error' });
+    assert.ok(readFileSync(out, 'utf8').includes('__name('), 'the bundle wraps names, as the Worker bundler does');
+    bundled = await import(out);
+  }
+  return bundled.createDashboard;
+}
 const SHOTS = process.env.C4E_SHOTS;
 
-async function server() {
+async function server({ seedApps = "('beat-em'), ('hello')" } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'c4e-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
     '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(work, 'k.pem'), '-out', join(work, 'c.pem')], { stdio: 'ignore' });
@@ -32,10 +47,10 @@ async function server() {
     .setIssuer(`https://${TEAM}`).setAudience('aud-1').setIssuedAt(1_700_000_000).setExpirationTime('2h').sign(privateKey);
   const labels = new FakeD1(new URL('schema/labels.sql', root));
   const registry = new FakeD1(new URL('schema/registry.sql', root));
-  registry.db.exec("INSERT INTO state (id, generation) VALUES (1, 7); INSERT INTO apps (app) VALUES ('beat-em'), ('hello')");
+  registry.db.exec(`INSERT INTO state (id, generation) VALUES (1, 7); INSERT INTO apps (app) VALUES ${seedApps}`);
   const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: 'aud-1', OWNER_EMAIL: BEN, GATE_ORIGIN: 'https://gate.example.test',
     LABELS: labels, REGISTRY: registry };
-  const app = createDashboard({ keys });
+  const app = (await dashboard())({ keys });
   const srv = https.createServer({ key: readFileSync(join(work, 'k.pem')), cert: readFileSync(join(work, 'c.pem')) }, async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const headers = new Headers(Object.entries(req.headers).filter(([, v]) => typeof v === 'string'));
@@ -112,9 +127,25 @@ test('Chromium, light and dark: every flow with a virtual passkey', { skip: proc
       await page.reload();
       await see(page, 'Tap an app');
       assert.ok(!(await page.content()).includes(link), 'reload: the link is gone for good');
+      // Leaving and coming back (Back, Forward, a back-forward-cache restore) never brings the link back.
+      await page.goto('about:blank');
+      await page.goBack(); await see(page, 'Tap an app');
+      await page.goForward(); await page.goBack(); await see(page, 'Tap an app');
+      assert.ok(!(await page.content()).includes('?s='), 'back and forward: no link');
+      // A second link, then a persisted pageshow (what a back-forward-cache restore fires) while it is on screen.
+      await page.locator('.app', { hasText: 'beat-em' }).getByRole('button', { name: 'New link' }).click();
+      await page.locator('#who').fill(HOSTILE2);
+      await page.getByRole('button', { name: 'Make link' }).click();
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'Link ready');
+      await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+      await see(page, 'Tap an app');
+      assert.ok(!(await page.content()).includes('?s='), 'bfcache restore: no link');
+      assert.equal(await page.locator('script').count(), 1, 'the hostile label added no script element');
       await page.locator('.nm', { hasText: 'beat-em' }).click();
-      await see(page, HOSTILE); await shot('links');
-      await page.getByRole('button', { name: 'Cancel' }).click();
+      await see(page, HOSTILE); await see(page, HOSTILE2); await shot('links');
+      await page.locator('.row', { hasText: HOSTILE }).getByRole('button', { name: 'Cancel' }).click();
       await see(page, `Cancel ${HOSTILE}?`); await shot('cancel');
       await page.getByRole('button', { name: 'Cancel link' }).click();
       await see(page, `Cancel the link for ${HOSTILE}`);
@@ -148,9 +179,44 @@ test('Chromium, light and dark: every flow with a virtual passkey', { skip: proc
       await page.waitForTimeout(2500);
       assert.ok(!(await text(page)).includes('Link ready') && !(await page.content()).includes('?s='), 'a late link is never shown');
       await page.unroute('**/api/act');
-      // Lost phone: recovery replaces the passkey.
+      // Failure states: an offline make-link reply, a refused one, a pause that does not reach the gate.
       await page.locator('#main').getByText('Close', { exact: true }).click();
       await page.getByText('‹ Apps').click();
+      await page.locator('.app', { hasText: 'hello' }).getByRole('button', { name: 'New link' }).click();
+      await page.getByRole('button', { name: 'Make link' }).click();
+      await see(page, 'Type who it is for');
+      await page.locator('#who').fill('Offline');
+      await page.route('**/api/act', (route) => route.abort());
+      await page.getByRole('button', { name: 'Make link' }).click();
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'If you did not see a link, cancel it'); await shot('mint-offline');
+      await page.unroute('**/api/act');
+      await page.route('**/api/act', (route) => route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"why":"refused"}' }));
+      await page.getByRole('button', { name: 'Back to links' }).click();
+      await page.getByText('New link', { exact: true }).first().click();
+      await page.locator('#who').fill('Refused');
+      await page.getByRole('button', { name: 'Make link' }).click();
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'No link was made'); await shot('mint-refused');
+      await page.unroute('**/api/act');
+      await page.getByRole('button', { name: 'Back to links' }).click();
+      await page.getByText('‹ Apps').click();
+      s.registry.failAt = 0;
+      await page.locator('#main').getByText('Menu', { exact: true }).click();
+      await page.getByText('Pause everything').click();
+      await page.getByRole('button', { name: 'Pause everything' }).click();
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'Not confirmed yet'); await shot('pause-not-confirmed');
+      await page.getByRole('button', { name: 'Done' }).click();
+      await see(page, 'Pause saved, not confirmed yet'); await shot('home-pause-pending');
+      s.registry.failAt = null;
+      await page.reload(); await see(page, 'Everything is paused');
+      await page.getByRole('button', { name: 'Un-pause' }).click();
+      await page.getByRole('button', { name: 'Un-pause' }).click();
+      await page.getByRole('button', { name: 'Use Face ID' }).click();
+      await see(page, 'Un-paused');
+      await page.getByRole('button', { name: 'Done' }).click();
+      // Lost phone: recovery replaces the passkey.
       await page.locator('#main').getByText('Menu', { exact: true }).click();
       await page.getByText('Lost your phone?').click();
       await see(page, 'sign it out of your password manager'); await shot('lost-1');
@@ -166,32 +232,62 @@ test('Chromium, light and dark: every flow with a virtual passkey', { skip: proc
       await page.locator('.nm', { hasText: 'beat-em' }).click();
       await page.locator('#main').getByText('What do these mean?').click();
       await see(page, 'counted in UTC'); await shot('definitions');
-      // The one expected refusal: "I saved it" tapped before the code was set (the browser logs the 403 itself).
-      assert.deepEqual(errors, ['console: Failed to load resource: the server responded with a status of 403 (Forbidden)']);
+      // Expected network failures the browser logs itself: "I saved it" before the code was set (403), the deliberate
+      // aborted make-link reply and the deliberate refused one.
+      assert.deepEqual(errors.map((e) => e.replace(/net::\S+/, 'net').replace(/status of \d+.*/, 'status')).sort(), [
+        'console: Failed to load resource: net', 'console: Failed to load resource: the server responded with a status',
+        'console: Failed to load resource: the server responded with a status'].sort());
     } finally { await browser.close(); s.srv.close(); }
   }
 });
 
-test('WebKit, light and dark: every screen that needs no passkey ceremony', { skip: process.env.SKIP_BROWSER === '1' }, async () => {
+test('WebKit, light and dark: every screen and state that needs no passkey ceremony', { skip: process.env.SKIP_BROWSER === '1' }, async () => {
   const pw = await loadPlaywright();
   assert.ok(pw, 'Playwright not found');
   for (const scheme of ['light', 'dark']) {
-    const s = await server();
+    // First: a dashboard with no passkey yet.
+    const s0 = await server();
+    const w0 = await open(pw, 'webkit', scheme, s0);
+    try {
+      await see(w0.page, 'No passkey yet'); await w0.shot('home-no-passkey');
+      await w0.page.getByRole('button', { name: 'Add your passkey' }).click();
+      await w0.page.getByRole('button', { name: 'Get a code' }).click();
+      await see(w0.page, 'One-time code'); await w0.shot('setup-2-code');
+      assert.deepEqual(w0.errors, []);
+    } finally { await w0.browser.close(); s0.srv.close(); }
+
+    // Then: links in every state, a hostile app name, everything paused.
+    const s = await server({ seedApps: "('beat-em'), ('hello'), ('x<b>y</b>')" });
     s.labels.db.prepare("INSERT INTO passkeys (id, public_key, counter, created_at) VALUES ('k', x'00', 0, ?)").run(Date.now());
     const end = (Math.floor(Date.now() / 864e5) + 14) * 864e5;
-    for (const [i, label] of [[1, HOSTILE], [2, 'Maya']]) {
+    const rows = [[1, HOSTILE, end], [2, LONG, end], [3, HOSTILE2, end], [4, 'Ended one', Date.now() - 864e5], [5, 'Pending one', end], [6, 'Gone one', end]];
+    for (const [i, label, exp] of rows) {
       s.labels.db.prepare("INSERT INTO labels (id, token_hash, app, label, expires_at, state, claim, created_at) VALUES (?, ?, 'beat-em', ?, ?, 'shown', 'c', 1)")
-        .run(i, String(i).repeat(64), label, end);
+        .run(i, String(i).repeat(64), label, exp);
     }
+    const j = s.labels.db.prepare("INSERT INTO journal (kind, token_hash, app, value, state, claim, created_at) VALUES (?, ?, ?, ?, ?, 'c', 1)");
+    j.run('cancel', '6'.repeat(64), 'beat-em', 1, 'applied');
     const { browser, page, errors, shot } = await open(pw, 'webkit', scheme, s);
     try {
       await see(page, 'Tap an app'); await shot('home');
-      assert.ok((await text(page)).includes('2 active links'));
+      assert.ok((await text(page)).includes('4 active links'));
+      assert.equal(await page.locator('#main b').filter({ hasText: 'x<b>y</b>' }).count(), 1, 'a hostile app name is text');
       await page.locator('.nm', { hasText: 'beat-em' }).click();
-      await see(page, HOSTILE); await shot('links');
-      assert.equal(await page.locator('#main img').count(), 0, 'text only');
+      await see(page, HOSTILE); await see(page, 'Ended'); await see(page, 'Cancelled (1)'); await shot('links');
+      assert.equal(await page.locator('#main img, #main script').count(), 0, 'text only');
+      const box = await page.locator('.row', { hasText: LONG }).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, 'a 60-character word wraps inside the phone width');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
+      j.run('cancel', '5'.repeat(64), 'beat-em', 1, 'pending');
+      s.registry.failAt = 0; // the pending cancel cannot land, so it stays "not confirmed"
+      await page.reload(); await page.locator('.nm', { hasText: 'beat-em' }).click();
+      await see(page, 'Cancel not confirmed yet'); await shot('links-not-confirmed');
+      s.registry.failAt = null;
+      await page.locator('.row', { hasText: LONG }).getByRole('button', { name: 'Cancel' }).click();
+      await see(page, `Cancel ${LONG}?`); await shot('cancel-long');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
+      await page.getByRole('button', { name: 'Keep it' }).click();
       await page.locator('.row', { hasText: HOSTILE }).getByRole('button', { name: 'Cancel' }).click();
-      await see(page, `Cancel ${HOSTILE}?`); await shot('cancel');
       await page.getByRole('button', { name: 'Cancel link' }).click();
       await see(page, `Cancel the link for ${HOSTILE}`); await shot('confirm');
       await page.getByRole('button', { name: 'Not now' }).click();
@@ -201,10 +297,19 @@ test('WebKit, light and dark: every screen that needs no passkey ceremony', { sk
       await see(page, 'Only you see the name'); await shot('new-link');
       await page.locator('#main').getByText('Close', { exact: true }).click();
       await page.getByText('‹ Apps').click();
+      await page.locator('.nm', { hasText: 'hello' }).click();
+      await see(page, 'No links yet.'); await shot('links-empty');
+      await page.getByText('‹ Apps').click();
+      j.run('pause', null, null, 1, 'applied');
+      s.registry.db.exec('UPDATE state SET paused_all = 1, pause_seq = 99');
+      await page.reload(); await see(page, 'Everything is paused'); await shot('home-paused');
+      await page.locator('.nm', { hasText: 'beat-em' }).click();
+      await see(page, 'Paused ·'); await shot('links-paused');
+      await page.getByText('‹ Apps').click();
       await page.locator('#main').getByText('Menu', { exact: true }).click();
       await see(page, 'Passkeys: 1'); await shot('menu');
-      await page.getByText('Pause everything').click();
-      await see(page, 'Nothing is deleted'); await shot('pause');
+      await page.getByText('Un-pause everything').click();
+      await see(page, 'works again'); await shot('unpause');
       await page.getByText('‹ Apps').click();
       await page.locator('#main').getByText('Menu', { exact: true }).click();
       await page.getByText('Lost your phone?').click();
