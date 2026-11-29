@@ -56,6 +56,7 @@ function api(chain, o = {}) {
   const server = createServer((req, res) => {
     seen.push(req.headers.authorization);
     const body = byPath[req.url];
+    if (Buffer.isBuffer(body)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(body); return; } // raw bytes, not re-encoded
     if (body === undefined || body === 500) { res.writeHead(body === 500 ? 500 : 404); res.end('{}'); return; }
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
   });
@@ -168,6 +169,17 @@ const REFUSALS = {
   'a pull request author login that is empty': () => [[m3({ author: '' }), m2]],
   'a review by an empty login': () => [[m3({ reviews: [{ user: { login: '' }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
   'a review by a login with a control character': () => [[m3({ reviews: [{ user: { login: `${AGENT}\u0007` }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
+  // Codex full review r3: bash command substitution drops raw NUL bytes, so they must be refused before an answer
+  // reaches a variable. These answers are sent as raw bytes; JSON.stringify alone would escape the NUL.
+  'a merger login holding a raw NUL byte (bencul<NUL>bert)': () => { const x = m3({ merger: AGENT });
+    const raw = JSON.stringify({ ...x.pr, merged_by: { login: 'benculXbert' } }).replace('benculXbert', 'bencul\u0000bert');
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a pull request head hash holding a raw NUL byte': () => { const x = m3();
+    const raw = JSON.stringify(x.pr).replace(`"sha":"${id(103)}"`, `"sha":"${id(103).slice(0, 20)}\u0000${id(103).slice(20)}"`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a comparison holding a raw NUL byte': () => { const c = [m3(), m2];
+    const raw = JSON.stringify({ status: 'ahead', total_commits: 2, commits: c.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) }).replace('"ahead"', '"ah\u0000ead"');
+    return [c, { compare: Buffer.from(raw) }]; },
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
   'the pull request targets another branch': () => [[m3({ baseRef: 'dev' }), m2]],

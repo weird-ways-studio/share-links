@@ -84,6 +84,8 @@ const CASES = {
   'the account id from vars (unmasked in the public log)': mutate((o) => { steps(o)[6].env.CF_ACCOUNT_ID = '${{ vars.CF_ACCOUNT_ID }}'; }),
   'the dashboard name from vars (unmasked in the public log)': mutate((o) => { steps(o)[6].env.DASHBOARD_WORKER_NAME = '${{ vars.DASHBOARD_WORKER_NAME }}'; }),
   'an identifier secret outside the configs step': mutate((o) => { steps(o)[8].env.X = '${{ secrets.CF_ACCOUNT_ID }}'; delete steps(o)[8].env.WRANGLER_LOG; }),
+  'the gate without the NUL-byte refusal': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('holds a NUL byte')).join('\n'); }),
+  'the gate whose curl failure is not fatal': mutate((o) => { steps(o)[5].run = steps(o)[5].run.replace('|| { rm -f "$f"; exit 1; }', '|| rm -f "$f"'); }),
   'the gate without the compare shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('the comparison since the anchor has an unexpected shape')).join('\n'); }),
   'the gate without the pulls-list shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('the pull requests of $c have an unexpected shape')).join('\n'); }),
   'the gate without the pull-request shape check': mutate((o) => { steps(o)[5].run = steps(o)[5].run.split('\n').filter((l) => !l.includes('pull request $num has an unexpected shape')).join('\n'); }),
