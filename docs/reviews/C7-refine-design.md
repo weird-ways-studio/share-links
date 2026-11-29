@@ -1,11 +1,11 @@
-# C7 refinement: C7a go-live with "hello" and C7b drills and Beat-em adoption (design v1.3)
+# C7 refinement: C7a go-live with "hello" and C7b drills and Beat-em adoption (design v1.4)
 
 Cards: C7a f4671293 (C7's id and history kept) and C7b 004e714f, split 2026-11-29 by Ben's "Yes to split c7". Epic
 ac2d3da0, plan v5 `spec/share-links-plan-v5` @159919e sections 2.4, 2.5.6, 2.6, 2.9 steps 4-5, 2.10, 5, 6.2.
 Refined 2026-11-29 against share-links `main` 06afbd9, build/c3b1 238f149, build/c4 b1fbcbf .. build/c4e 4f6bdb0,
 build/c6a ecf59f3, build/c6 3a052a9, build/c6b 2550bc1; beat-em `main` c7940de; studio-os `main` f19b816 (deny list,
 credential map). v1.1 folded in decision 32363509 (no RELEASES binding on the dashboard); v1.2 applied the split;
-v1.3 answers review r1 (section 10).
+v1.3 answers review r1 and v1.4 review r2 (section 10).
 
 This file holds **no live identifier** (hostname, account, namespace, database or Access id, Worker name, team
 domain) and **no credential location**; item names, vaults and usernames are on the cards only. FROM MEMORY marks
@@ -32,24 +32,27 @@ comparison have run only on fakes; the restore order and the lost-phone stop are
 
 1. **Real deploy, gated.** The workflow leaves inert only with: the passing plan 2.9 step 3 report linked
    (share-links CLAUDE.md checklist); M7 Stage A and B held, B5/B6 included (outcome 7); every live id on the deny
-   list first. Both Workers deploy the real code from `benculbert`'s merge and run approval. Evidence: run link,
-   verifier PASS comment, live checker report, and a scan of the run's public log against the deny list showing no
-   live value (T-k).
+   list first (every id known before the run). Both Workers deploy the real code from `benculbert`'s merge and run
+   approval. Evidence: run link, verifier PASS comment, live checker report, and the T-k log scan.
 2. **Bindings exactly as designed (M8, M10).** Gate: REGISTRY, STATS (D1), RELEASES (KV), REGISTRY_GENERATION,
    OPEN_RULE; nothing else. Dashboard: LABELS, REGISTRY, STATS (D1) and **no RELEASES** (decision 32363509, Ben's
    signed answer 86530ee5 on item 0c24182a, option B "Leave the version off (recommended)"), ACCESS_TEAM_DOMAIN,
-   ACCESS_AUD, OWNER_EMAIL, DASHBOARD_ORIGIN, GATE_ORIGIN (https; C4c refuses a mint without it), and the
-   ENROLL_CODE secret set only by Ben. Observability, logpush and previews off on both. Evidence: the checker's
+   ACCESS_AUD, OWNER_EMAIL, DASHBOARD_ORIGIN, GATE_ORIGIN (https; C4c refuses a mint without it),
+   REGISTRY_GENERATION (C4 design 3.1: "the same value the gate gets in the same run"; read by C4d's restore flow,
+   PENDING C4d, bound now so C7b needs no workflow change), and the ENROLL_CODE secret set only by Ben. Observability, logpush and previews off on both. Evidence: the checker's
    binding row (discovery key), raw.
-3. **Storage ready, fail-closed.** The three D1 databases exist with their schema; the registry's `state` row is
-   seeded at the deployed generation **with `closed = 1`**, so the gate refuses everything until Ben's passkey reopen
-   (plan 2.6 step 5); read replication is off on the registry (src/d1-registry.mjs; GITHUB-SETTINGS.md); the releases
-   KV namespace exists. Evidence: the workflow log's creation lines; the gate refuses a canary before reopen and
-   serves after; Ben's screenshot of each database's read-replication setting (sitting 3 step 9).
+3. **Storage ready.** The three D1 databases exist with their schema and marker rows (registry `state`, labels
+   `meta`); the registry's `state` row is seeded at the deployed generation with `closed = 0`; read replication is off
+   on the registry (src/d1-registry.mjs; GITHUB-SETTINGS.md); the releases KV namespace exists. Why an open seed is
+   safe: a newly created registry holds no link and no app, so it opens nothing; plan 2.6 step 5's fenced reopen
+   governs a *restore*, and a Time Travel restore never goes through creation (it restores an existing database).
+   Evidence: the workflow log's creation lines; a well-formed random token gets 403 (unknown link) and canary 1 serves
+   after it is made; Ben's screenshot of each database's read-replication setting (sitting 3 step 9).
 4. **Passkey enrollment live (plan 2.4, P1 e5858da2), with M7 Stage C live where it can be.** Ben enrolls his first
-   passkey. Live rows: no Access (agent, any dashboard route: refused at the edge); Access but no passkey (Ben taps
-   "Make a link" before enrolling: refused); registration before the code is set (Ben taps Continue before step 6:
-   refused). Fixture-class only, with the limit stated: a wrong code and a second Access session (C4b tests), because
+   passkey. Live rows: no Access (agent, any dashboard route: refused at the edge); Access but no passkey (Ben opens
+   Menu, taps "Pause everything", then the confirm button, before enrolling: refused `no_passkey`; it is the one owner
+   action reachable before any app exists); registration before the code is set (Ben taps "I saved it" before step 5:
+   refused, and the request stays waiting). Fixture-class only, with the limit stated: a wrong code and a second Access session (C4b tests), because
    live they need a second Access session or a deliberately wrong secret. Evidence: Ben's screenshots of the two
    refusals, the agent's raw no-Access responses, "passkeys: 1".
 5. **hello published and registered.** hello lives in its own small studio repository (section 4); the publisher
@@ -116,20 +119,32 @@ card).
     which shape-checks every value (ids hex, generation digits only, origins `https://` hostnames, email shape) and
     writes the two real configs and a seed SQL file into `deploy/out/` with `jq`/`printf`.
   - The key step gains, before the two deploys: `wrangler d1 list --json` (pinned wrangler); if **all three**
-    databases (fixed names in the workflow text) are absent, `wrangler d1 create` each, then `wrangler d1 execute
-    --remote --file` each schema file and the seed; if all exist, it applies nothing; **any other mix fails the run**
-    with a plain message (a missing labels or registry database is data loss, never silently recreated). Then it
+    databases (fixed names in the workflow text) are absent, `wrangler d1 create` each; **any partial mix fails the
+    run** with a plain message (a missing labels or registry database is data loss, never silently recreated). Then,
+    for each database, it reads the marker row (registry `state`, labels `meta`, stats: the `counts` table exists);
+    when the marker is missing it applies that schema file (all statements idempotent) and, for the registry, the
+    seed, with `wrangler d1 execute --remote --file ... --yes` (FROM MEMORY: `--yes` prevents a prompt); when present
+    it applies nothing. So a run that dies between `create` and the schema is finished by the next run, with no manual
+    delete. Then it
     writes the database ids into the configs and deploys. Nothing in the key step prints an id (`WRANGLER_LOG=warn`;
     output of list/create piped through `jq` only).
+  - DESIGN-deploy-boundary.md 4.9's sentence "The job changes no stored data (no migrations, no D1 or KV writes)"
+    changes to: the job creates the three databases and writes schema and seed only when their marker is missing, and
+    otherwise changes no stored data; its "compatible steps, one deploy each" rule is unchanged.
+  - The dashboard Worker's secret changes in steps 5 and 9 make new Worker versions outside the workflow (FROM
+    MEMORY); expected, the checker compares the code hash, not the version id (plan 2.4), and "previous Worker
+    version" rollback picks the newest version with the approved code.
   - `check-workflow.mjs`: the step count, the config-step rule ("exactly the VARS inputs"), the key-step lines and
     the deploy-set check change with it, with tests.
 - **Schema made idempotent where it is ever re-applied:** all `CREATE TABLE` and the `CREATE UNIQUE INDEX
   one_waiting_request` gain `IF NOT EXISTS`; labels' `INSERT INTO meta` becomes `INSERT OR IGNORE`; the registry seed
-  is `INSERT OR IGNORE INTO state (id, generation, closed, paused_all, pause_seq) VALUES (1, <generation>, 1, 0, 0)`.
+  is `INSERT OR IGNORE INTO state (id, generation, closed, paused_all, pause_seq) VALUES (1, <generation>, 0, 0, 0)`. Its column
+  list follows the registry schema as merged after C4d (C4 design 3.1 adds `maint_flow`; columns left out take their
+  defaults), checked at build.
   A fixture test applies each file twice to a local SQLite database. Schema runs only at creation; a later schema
   change is a new reviewed migration step.
 - **First real run is the proof** of the database step (no scratch run is possible without the deploy key outside
-  the workflow). It is fail-closed: the registry is seeded closed, the deploys come last, and a failure before them
+  the workflow). It is fail-closed: an empty registry opens nothing, the deploys come last, and a failure before them
   leaves the inert Workers serving. FROM MEMORY: `d1 execute --remote --file` uses an import that may briefly make
   the database unavailable; at creation nothing is live yet. C3b-2 may prove `d1 create/execute` on scratch first if
   it runs a scratch workflow (noted there).
@@ -139,8 +154,7 @@ card).
 - **Rollback:** previous Worker version (taps PENDING C3b-2); revert PR; Pause everything; the gate address off; the
   registry `closed` flag. Releases: pointer to previous. Canaries cancellable.
 - **Controls in front:** approval gate (benculbert merges and approves heads), environment reviewer, main and tag
-  rulesets, deny-list guard, Access, passkey on every owner action, code-gated enrollment, generation lock, closed
-  seed.
+  rulesets, deny-list guard, Access, passkey on every owner action, code-gated enrollment, generation lock.
 
 ### 3.2 Standards
 instruction.app-exposure-doors (D1 e7317075: gate door 3, dashboard door 2), cross-model-review-security-architecture
@@ -163,9 +177,12 @@ design v5.
 - **T-f** canary leak -> stored for the checker only, never printed, cancellable, hello only.
 - **T-i** release key wider than KV -> PENDING C3b-1 item 5; to Ben; never used live first.
 - **T-j** a friend link before the drills -> none minted; outcome 12 and 12b read it.
-- **T-k** public run logs carry a live value -> nothing printed by design; the agent scans the run log against the
-  deny list after the run.
-- **T-l** silent recreation after data loss -> any partial mix fails the run; all-absent creates a closed registry.
+- **T-k** public run logs carry a live value -> nothing printed by design; after the run the agent reads the new
+  database ids with the discovery key if it can (FROM MEMORY: it holds no D1 read, so else Ben sends them from the
+  Cloudflare dashboard in step 9), adds them to the deny list, then scans the run log against the deny list and for
+  any 32- or 64-hex string (which catches ACCESS_AUD, never seen by the agent). Limit stated: a value of another
+  shape the agent does not know is not caught.
+- **T-l** silent recreation after data loss -> any partial mix fails the run; all-absent creates empty databases (an empty registry opens nothing; an empty labels database means first enrollment, which still needs Ben's code).
 - **T-m** the B5/B6 attempt changes Access -> section 6.
 - C7b: **T-g** restore resurrects a cancelled link (generation lock + journal, drilled under traffic); **T-h** a
   stop that does not stop (both orderings, "unconfirmed", Pause everything).
@@ -230,19 +247,20 @@ repository (link and deadline, first).
 3. *GitHub as benculbert*: deploy-key look (list empty); add the variables (ACCESS_AUD from the clipboard, the rest
    from the agent's message: a named back-and-forth, one value at a time); merge the agent's PR, then your copy PR;
    wait for the verifier's PASS; approve only the run it links.
-4. *Dashboard* (Access login): tap "Make a link" (must be refused: no passkey), screenshot; tap Add your passkey;
-   a 32-character code appears, valid 30 minutes; tap Continue once now (must be refused: code not set), screenshot.
-   Steps 4-6 stay in this one Access session.
+4. *Dashboard* (Access login): Menu -> "Pause everything" -> confirm (must be refused: no passkey), screenshot; tap
+   "Add your passkey" -> "Get a code"; a 32-character code appears, valid 30 minutes; tap "I saved it" once now (must
+   be refused: code not set), screenshot. Steps 4-6 stay in this one Access session.
 5. *Cloudflare dashboard*: set the dashboard Worker's secret ENROLL_CODE to the code (paste only there).
-6. *Dashboard again* (forced: the code was made there): Continue, Face ID, "passkeys: 1"; Reopen (Face ID; the
-   registry starts closed); register hello; make canary 1 (30 days).
+6. *Dashboard again* (forced: the code was made there): "I saved it", "Use Face ID", "passkeys: 1"; register
+   hello; make canary 1 (30 days).
 7. *Password manager* (forced per link: shown once, one clipboard value): save canary 1 where the card says; back to
    the dashboard, make canary 2 (30 days) and save it the same way.
 8. *Dashboard*: when the agent says "polling now", cancel canary 2 (Face ID); later send a screenshot of canary 1's
    counts.
 9. *Cloudflare dashboard, last* (needed twice here: the used code must be deleted after enrollment, and the read
    replication screenshots exist only after the run made the databases): delete ENROLL_CODE; screenshot each
-   database's read-replication setting.
+   database's read-replication setting, and send the three database ids in chat if the agent asks (ids, not
+   secrets; for the deny list).
 
 **Sitting 3b (C7b, after C3b-2 and C4d, about 25 minutes):** mint and save the drill canary; restore drill (cancel it;
 close for restore; change REGISTRY_GENERATION and re-run the run the agent names; Time Travel restore, taps PENDING
@@ -257,7 +275,9 @@ item with a recommendation.
 - C3b-1: Stage A/B live; Visit 3 and the inert deployment; Access attached; the plan 2.9 step 3 report; item 5
   release-key scope; workers.dev subdomain.
 - C3b-2: digest CPU and the size cap; quota fail-closed; namespace deletion timing; Time Travel; rollback taps.
-- C4d, C4e part 2: restore flow, screen, reopen route (C7a's step 6 Reopen uses it). C5: catalog, stats, register.
+- Deploy key D1 permission: granted Workers Scripts Edit + D1 Edit (card C3b-1, keys_2026_11_28, Ben's screenshot);
+  whether that covers `d1 list/create/execute` is FROM MEMORY until the first real run (if not, a new key is Ben's step).
+- C4d, C4e part 2: restore flow and screen (C7b), dashboard REGISTRY_GENERATION read. C5: catalog, stats, register.
   C6b: merge.
 - Capture b19a0ce0: until it lands every merge uses the bypass-merge-and-reject-run step.
 
@@ -288,3 +308,16 @@ C3b-2 through C5.
 | 14 | gap | Pre-sitting checklist; split reason corrected; generation trigger defined and observed first (C7b) |
 | 15 | later | Step 9's return trip reason stated; 45 minutes |
 | 16 | later | hello's one home is its own repository |
+
+### v1.4 (review r2, REVIEW-fable-C7-refine-r2.md)
+
+| r2 # | Class | Change |
+|---|---|---|
+| N1 | fix-now | Seed `closed = 0` with the reason (a new registry opens nothing; plan 2.6 step 5 governs restores, which never create); Reopen dropped from sitting 3; outcome 3's evidence reworded (also N7) |
+| N2 | fix-now | Live "Access but no passkey" row uses Menu -> Pause everything; labels corrected to "Add your passkey", "Get a code", "I saved it", "Use Face ID" |
+| N3 | gap | Schema and seed applied per database whenever its marker row is missing; `--yes`; no manual delete needed |
+| N4 | gap | Dashboard gets REGISTRY_GENERATION now (PENDING C4d's read) |
+| N5 | gap | Outcome 1 says "every id known before the run"; T-k adds the post-run deny-list update and a hex-string scan, with its limit |
+| N6 | gap | DESIGN 4.9's sentence and its replacement named; deploy-key D1 permission added to pending with its source |
+| N7 | later | Folded into N1's evidence wording |
+| N8 | later | 3.1 line on secret changes making Worker versions |
