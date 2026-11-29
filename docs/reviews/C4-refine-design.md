@@ -500,7 +500,7 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
 | # | Class | Answer |
 |---|---|---|
 | 1 | fix-now | Recovery dispatches on the recorded phase first; the registry read-back map applies only from `restored` on; crash-in-`closing` test (outcome 6). C4d's own refinement and review re-check this |
-| 2 | drift | Renew: decision 5713a8d9 records the UI scope "no Renew" but not an explicit amendment of outcome 4 / M4; raised for Ben's explicit confirmation (coordinator). Until then C4c builds no renew and its card says so |
+| 2 | drift | CLOSED 2026-11-28: Ben confirmed in chat ("Yes", relayed by the coordinator; decision 737e70f6, extending 5713a8d9): "in the plan's own wording, 'revoke or renew any link in one tap' becomes 'cancel any link in one tap', and links are never renewed? When a link runs out, you make a new one." C4c builds no renew |
 | 3 | gap | Launch and exception authority rest on Ben's words held by the coordinator (recorded on each card with that limit); each card keeps its own refinement and review gates |
 | 4 | gap | C4a's card fields reconciled with v5/v6 (pin change in C4; split applied) |
 
