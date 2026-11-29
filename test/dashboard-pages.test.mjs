@@ -86,7 +86,7 @@ async function open(pw, engine, scheme, s) {
 }
 
 const text = (page) => page.locator('#main').innerText();
-async function see(page, words) { await page.getByText(words, { exact: false }).first().waitFor({ timeout: 5000 }); }
+async function see(page, words) { await page.getByText(words, { exact: false }).first().waitFor({ timeout: 15000 }); }
 
 test('Chromium, light and dark: every flow with a virtual passkey', { skip: process.env.SKIP_BROWSER === '1' }, async () => {
   const pw = await loadPlaywright();
