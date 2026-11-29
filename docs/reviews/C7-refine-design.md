@@ -1,7 +1,7 @@
-# C7 refinement: service go-live with the "hello" test app (design v1)
+# C7 refinement: service go-live with the "hello" test app (design v1.2, split into C7a and C7b)
 
 Card C7 f4671293 (epic ac2d3da0, plan v5 `spec/share-links-plan-v5` @159919e sections 2.4, 2.5.6, 2.6, 2.9 steps 4-5,
-2.10, 5, 6.2). Refined 2026-11-29 (v1.1: decision 32363509 folded in) by the refining agent against share-links `main` 06afbd9 and the stacked build branches
+2.10, 5, 6.2). Refined 2026-11-29 (v1.1: decision 32363509 folded in; v1.2: split applied) by the refining agent against share-links `main` 06afbd9 and the stacked build branches
 build/c3b1 735595f, build/c4 b1fbcbf .. build/c4e 65c881c, build/c6a ecf59f3, build/c6 3a052a9, build/c6b e62bf06.
 This file holds **no live identifier**: no hostname, account, namespace, database or Access id, no Worker name, no
 team domain. Values marked FROM MEMORY are provider behaviour not yet seen on this account.
@@ -238,7 +238,17 @@ item with a recommendation. Ben-free otherwise.
 - C6b: Codex r3 and merge; judgeServed and the manifest route as merged.
 - C3b-1 timer: first scheduled firing (check card).
 
-## 9. Proposed split (not applied; Ben decides at the next plan sitting)
+## 9. Split (applied 2026-11-29)
+
+Ben, chat 2026-11-29, "Yes to split c7" (relayed by the coordinator), answering "Split C7 in two, run in this
+order, both finished before any friend link? C7a, go-live with the hello test app; C7b, drills and getting Beat-em
+ready." C7a keeps card C7's id (f4671293) and holds outcomes 1-7 and 12; C7b is a new card (004e714f) holding
+outcomes 8-11 verbatim, depending on C7a, C3b-2 and C4d; C8 depends on C7b. Each outcome is on exactly one card.
+Outcome 12 (no friend link) is met only when C7b also closes. Dependency note: C5 depends on C4e, whose part 2 waits
+on C4d and so on C3b-2, so C7a also waits on those through C5; the split still separates the size and the two
+Ben sittings (sitting 3 is C7a's, sitting 3b is C7b's).
+
+As proposed:
 - **C7a go-live:** outcomes 1-7 and 12 (real workflow, storage, deploy, enrollment, hello published and registered,
   canaries, M1-M8 live, B5/B6, checker and timer wiring). ~185 code lines, one session plus sitting 3.
   Needs C5, C6b, C3b-1 done.

@@ -6,10 +6,13 @@ every finding as fix-now / later / drift / refinement gap, each with its reason 
 does the refinement define an Outcome whose evidence would show it met; are the threats and pendings complete; is
 the provisional real-config how-choice (section 3, key step resolves D1 by name and applies idempotent schema) safe
 next to the workflow's "runs no repository code" property; is the tag-push recommendation (section 4, option A)
-sound; are Ben's sitting-3 steps achievable, ordered by place and free of secret leakage; is the proposed split
-(section 9) sound. Builder statements without a source are claims to test. End with "Ready to Define: yes/no".
+sound; are Ben's sitting-3 steps achievable, ordered by place and free of secret leakage; is the split (section 9) sound. Builder statements without a source are claims to test. End with "Ready to Define: yes/no".
 
-Builder deviations from the card: (1) the card says one card; the refinement proposes a split (not applied);
+Scope: the split cards C7a (go-live, outcomes 1-7 and 12) and C7b (drills and Beat-em adoption, outcomes 8-11),
+split by Ben's "Yes to split c7" (2026-11-29). Check also that every outcome sits on exactly one card and that
+C7b's dependencies (C7a, C3b-2, C4d) and C8's on C7b are right.
+
+Builder deviations from the card: (1) C7 was one card; it is now split (applied, section 9);
 (2) GITHUB-SETTINGS.md line 215 names REGISTRY_D1_ID / STATS_D1_ID variables; the how-choice removes them;
 (3) Ben's decision 32363509 (2026-11-29): no RELEASES binding on the dashboard, no version shown; plan
 outcome 1 and M1's dashboard read reworded; (4) the card's "M1-M8 live" leaves M5's iPhone part and the first friend link to C8 (as the plan does).
@@ -20,10 +23,10 @@ Repo: share-links, refine/c7 based on main 06afbd9. Code lives on stacked branch
 
 ## The refinement (docs/reviews/C7-refine-design.md)
 
-# C7 refinement: service go-live with the "hello" test app (design v1)
+# C7 refinement: service go-live with the "hello" test app (design v1.2, split into C7a and C7b)
 
 Card C7 f4671293 (epic ac2d3da0, plan v5 `spec/share-links-plan-v5` @159919e sections 2.4, 2.5.6, 2.6, 2.9 steps 4-5,
-2.10, 5, 6.2). Refined 2026-11-29 (v1.1: decision 32363509 folded in) by the refining agent against share-links `main` 06afbd9 and the stacked build branches
+2.10, 5, 6.2). Refined 2026-11-29 (v1.1: decision 32363509 folded in; v1.2: split applied) by the refining agent against share-links `main` 06afbd9 and the stacked build branches
 build/c3b1 735595f, build/c4 b1fbcbf .. build/c4e 65c881c, build/c6a ecf59f3, build/c6 3a052a9, build/c6b e62bf06.
 This file holds **no live identifier**: no hostname, account, namespace, database or Access id, no Worker name, no
 team domain. Values marked FROM MEMORY are provider behaviour not yet seen on this account.
@@ -260,7 +263,17 @@ item with a recommendation. Ben-free otherwise.
 - C6b: Codex r3 and merge; judgeServed and the manifest route as merged.
 - C3b-1 timer: first scheduled firing (check card).
 
-## 9. Proposed split (not applied; Ben decides at the next plan sitting)
+## 9. Split (applied 2026-11-29)
+
+Ben, chat 2026-11-29, "Yes to split c7" (relayed by the coordinator), answering "Split C7 in two, run in this
+order, both finished before any friend link? C7a, go-live with the hello test app; C7b, drills and getting Beat-em
+ready." C7a keeps card C7's id (f4671293) and holds outcomes 1-7 and 12; C7b is a new card (004e714f) holding
+outcomes 8-11 verbatim, depending on C7a, C3b-2 and C4d; C8 depends on C7b. Each outcome is on exactly one card.
+Outcome 12 (no friend link) is met only when C7b also closes. Dependency note: C5 depends on C4e, whose part 2 waits
+on C4d and so on C3b-2, so C7a also waits on those through C5; the split still separates the size and the two
+Ben sittings (sitting 3 is C7a's, sitting 3b is C7b's).
+
+As proposed:
 - **C7a go-live:** outcomes 1-7 and 12 (real workflow, storage, deploy, enrollment, hello published and registered,
   canaries, M1-M8 live, B5/B6, checker and timer wiring). ~185 code lines, one session plus sitting 3.
   Needs C5, C6b, C3b-1 done.
