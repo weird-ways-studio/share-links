@@ -1,300 +1,353 @@
-<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v1, 2026-11-28.
-Written early, before C3b-1 and C3b-2 close, at Ben's request to move share links as far as possible without him.
-The build Start step (playbook.sprint step 1) re-checks every line below against the state at that time. -->
-# C4 refinement: dashboard core (v1)
+<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v2, 2026-11-28.
+v1 (de67514) went to Codex r1 (REVIEW-codex-C4-refine-r1.md, 9 fix-now); v2 answers every r1 finding (section 10)
+and moves the UI contract to the v2 mockup (Ben's feedback "It feels like a lot. Could it be a simpler cleaner
+Design?"; not yet approved). Written early, before C3b-1 and C3b-2 close; the build Start step (playbook.sprint
+step 1) re-checks every line against the state at that time. -->
+# C4 refinement: dashboard core (v2)
 
 Card C4 (8c381156), kind build, epic ac2d3da0. Plan: studio-os `docs/specifications/beat-em-share/PLAN-ac2d3da0-v5.md`
 on branch `spec/share-links-plan-v5` @159919e (v5 with the v5.1 section 12 changes; v5.2 is the C3a and C3b splits,
-which change no C4 text). Sections used: 1 (M2, M4, M7, M10), 2.1, 2.2, 2.4, 2.6, 2.7, 5, 6. Decisions: U1 fd441f20
-(a link is shown once; lost means make a new one), P1 e5858da2 (recovery by a one-time code Ben sets in the
-Cloudflare dashboard), 466b348e (open-count rule; C1b and C5 only, nothing here). UI contract: the dashboard mockup
-under Ben's approval item e5e94226 (section 6 below lists the screens C4 builds).
+which change no C4 text). Sections used: 1 (outcomes O2, O4, O7; M2, M4, M7, M10), 2.1, 2.2, 2.4, 2.6, 2.7, 5, 6.
+Decisions: outcomes 573c1758; U1 fd441f20 (a link is shown once; lost means make a new one); P1 e5858da2 (recovery by
+a one-time code Ben sets in the Cloudflare dashboard); D1 e7317075 (dashboard is door 2). UI contract: the v2
+dashboard mockup under Ben's item e5e94226 (section 6).
 
 No live identifier appears in this file: hostnames, the Access team domain, Worker names and database ids are
 deploy-time variables (instruction.public-repo-no-identifiers).
 
 ## 1. Problem
 
-Nothing can make, end or restore a link yet. The gate (C1a, C1b) only reads the registry; no code writes it, no code
-knows who Ben is, and the plan's three safety promises for the dashboard -- a stolen sign-in alone cannot act, a stolen
-sign-in alone cannot add a passkey, and a database restore cannot bring a revoked link back -- exist only as plan text.
-Still true at share-links `main` 06afbd9: `src/` holds the gate only; `schema/registry.sql` is written by nothing.
+Nothing can make, cancel or restore a link yet. The gate (C1a, C1b) only reads the registry; no code writes it, no
+code knows who Ben is, and the dashboard's safety promises -- a stolen sign-in alone cannot act or add a passkey, a
+cancelled link stays cancelled through crashes and a database restore -- exist only as plan text. Still true at
+share-links `main` 06afbd9: `src/` holds the gate only; `schema/registry.sql` is written by nothing.
 
-## 2. Outcome (what is true when C4 is done) and its evidence
+## 2. Outcome and evidence
 
-All evidence is class F (fixture tests on the c-box, `npm test`), because C4 deploys nothing. C7 proves the same
-handlers live.
+All evidence is class F (fixture tests on the c-box, `npm test`): C4 deploys nothing; C7 proves the same handlers
+live. **Test harness (applies to every outcome):** tests drive the production router (`src/dashboard.mjs`'s
+`fetch`) over the production D1 adapters running on `node:sqlite`; the real `@simplewebauthn/server` verification
+runs against a software authenticator in the test (ES256 key, `none` attestation, real CBOR and signatures);
+storage faults are injected under the adapter by a wrapper that can (a) throw before or after any chosen statement
+commits, (b) commit and then lose the acknowledgement, and (c) hold any statement until released, so two handlers'
+steps can be interleaved in a chosen order. Every test collects every `console` call and every response (status,
+headers, body) for the leak checks of outcome 9.
 
 1. **Who is Ben.** Every dashboard request is refused unless it carries a Cloudflare Access token that verifies
-   (RS256 against the team's published keys, issuer the team, audience the app, not expired) and names Ben's email;
-   the Worker never trusts the `Host` header, a query string or a cookie for identity. Evidence: tests with a local
-   key pair for: no token, bad signature, wrong issuer, wrong audience, expired, another email, and a good token.
-2. **First enrollment and recovery (P1).** The ceremony of plan 2.4 works with no existing credential and refuses
-   every shortcut. Evidence: tests for first enrollment with zero passkeys; recovery with the old passkey unavailable,
-   after which an assertion by the old passkey is refused; and refusal of: no `ENROLL_CODE` secret, a wrong code, a
-   code for another Access session (other subject, or other issue time), an expired request, a used request, a
-   replayed registration response, a registration challenge offered as an action challenge and the reverse, and a
-   response without user verification.
-3. **Every owner action is signed by Face ID over that exact action.** Mint, revoke, renew, pause all, un-pause,
-   close for restore, reconcile and reopen each need a fresh challenge bound to the canonical action bytes and the
-   Access session, consumed once by one conditional update. Evidence: tests for replay, two concurrent submissions of
-   one assertion (exactly one succeeds), an expired challenge, a changed action (any one field), another Access
-   session, an assertion without user verification, an assertion by an unknown or removed passkey, and a request with
-   a foreign `Origin`.
-4. **Links are made with a private label and shown once (U1).** Mint stores the label in the labels database and only
-   the token's SHA-256 in the registry (via `src/token.mjs`, the gate's own contract); the token appears in exactly one
-   response, marked `no-store`, and nowhere else. Evidence: a test reads every table of both databases after a mint
-   and finds no token; a test proves the gate (`createGate` over the same SQLite registry) authorizes the minted
-   token and refuses it after revoke.
-5. **Revocation is journal-first (plan 2.4) and survives a crash.** Evidence, with a failing-storage fake that can
-   stop after any chosen statement: a stop between the journal write and the registry write leaves the entry
-   "pending" and the page says "revoke not confirmed"; the next dashboard load re-applies it; applying twice changes
-   nothing; Ben is told "revoked" only after both writes.
-6. **Restore cannot resurrect a link (plan 2.6).** Close for restore, reconcile and reopen run in the plan's fixed
-   order and refuse to skip a step; reopen is refused while any journal entry is pending or failed. Evidence: a test
-   drives the real gate code against a SQLite registry through steps 1-5 -- close, raise the generation, restore an
-   older copy of the registry (closed flag unset, revoked flag lost), reconcile, reopen -- and asserts the gate refuses
-   every request from step 1 (after its 30 s cache) until step 5, and that the revoked link stays refused after.
-7. **Stage C of M7 (fixtures half).** The plan's Stage C attempts against the real handlers: every action route
-   without Access, with Access but no passkey assertion, and a registration with no code set in the Cloudflare
-   dashboard. Evidence: one test file whose rows are those attempts, each with the expected refusal; the C7 live half
-   reuses the rows.
-8. **The pages match the approved mockup** (section 6) and render text only. Evidence: a Playwright WebKit run at
-   phone size (390 x 844) walks every C4 screen against a local fake of the dashboard Worker with fake passkeys
-   (a virtual authenticator in Chromium for the WebAuthn calls, since WebKit has none in Playwright), records any
-   `pageerror` or console error (instruction.browser-first-ui-debug), and screenshots each screen for the review; a
-   test feeds hostile labels and app names (`<img onerror>`, `</script>`, very long text) and asserts they appear as
-   literal text.
-9. **M10 for the dashboard.** No label in any URL, query string, response header or log line; observability stays
-   off (config, C7). Evidence: a grep test over `src/` and a handler test that inspects every response's headers and
-   location for a planted label.
+   (RS256, the team's keys, issuer the team, audience the app, not expired) and names Ben's email. Identity never
+   comes from `Host`, a query string or a cookie. Mutating requests also need `Origin` equal to `DASHBOARD_ORIGIN`.
+   Evidence: no token, bad signature, wrong issuer, wrong audience, expired, another email, foreign `Origin`, good.
+2. **Enrollment, adding a passkey and recovery (P1).** Plan 2.4's ceremony, with the commit contract of 3.1.
+   Evidence: first enrollment with zero passkeys; adding a second passkey from Menu > Passkey setup; recovery with the
+   old passkey unavailable, after which the old one is refused; refusal of: no `ENROLL_CODE`, a wrong code, another
+   Access session (other subject or other issue time), an expired or used request, a mode other than the one the
+   request was made for, a replayed registration response, **two different valid registration responses for one
+   request (exactly one passkey stored)**, **two concurrent recovery completions (exactly one wins; the loser stores
+   nothing)**, a registration challenge offered as an action challenge and the reverse, a response without user
+   verification, and a fault at every statement of the completion batch (nothing partial survives).
+3. **Every owner action is signed over that exact action.** Mint, cancel, renew (if kept, section 9), pause all,
+   un-pause, close for restore, reconcile and reopen each need a fresh challenge bound to the canonical action bytes,
+   the Access session and the credential-set revision, consumed once in the same batch that makes the action's first
+   durable write. Evidence: replay; two concurrent submissions of one assertion (exactly one succeeds); expired
+   challenge; any one field of the action changed; another Access session; no user verification; an unknown
+   passkey; **recovery interleaved with an action at each step (verification read, consume): an action whose passkey
+   was removed before its consume commits is refused; one consumed before recovery committed stands and is shown in
+   the journal.**
+4. **A link is made with a private label and shown once (U1).** Only the token's SHA-256 is stored (via
+   `src/token.mjs`); the token is in exactly one response, `no-store`. Evidence: after a mint, no table of either
+   database, no log line and no other response holds the token; the real gate (`createGate` over the same registry)
+   authorizes it and refuses it after cancel; the shown-once page, after Back, Forward, reload and a `pageshow` from
+   the back-forward cache, shows no token (the page holds it only in memory and clears it on `pagehide`).
+5. **Cancel and pause are journal-first and correctly ordered.** Evidence: a fault between the journal and registry
+   writes leaves the entry pending ("not confirmed yet" on the page) and the next load applies it; applying twice
+   changes nothing; **an earlier un-pause stalled behind a later pause and then released leaves the registry paused**;
+   **reconcile run concurrently with a new pause leaves the newest state**; Ben is told "cancelled" or "paused" only
+   after both writes.
+6. **A registry restore cannot resurrect a link** (registry restored, labels database intact: the only restore C4
+   covers). Evidence: the real gate code against a SQLite registry through the restore protocol of 3.1, with a crash
+   and restart at every phase, two restore cycles in a row, a stale reconcile or reopen request from an earlier
+   phase or flow, and a cancel, a pause and a mint arriving during maintenance: the gate refuses every request from
+   close (after its 30 s cache) until reopen, and every link cancelled before or during the flow stays refused after.
+7. **Stage C of M7 (fixtures half).** Every final action route (all of outcome 3, plus enrollment start and
+   completion) is attempted without Access, with Access but no assertion, and enrollment completion without the
+   code; each refusal is asserted. The C7 live half reuses the rows.
+8. **The pages match the v2 mockup** (section 6) and render text only. Evidence: the actual pages served by the
+   router (not a copy) in Playwright WebKit at 390 x 844: every screen in section 6, no `pageerror` or console error
+   (instruction.browser-first-ui-debug), a screenshot per screen for the review; separately, the passkey calls in
+   Chromium with a virtual authenticator (WebKit in Playwright has none), each labelled with its browser; hostile
+   labels and app names (`<img onerror>`, `</script>`, long text) appear as literal text.
+9. **M10 for the dashboard.** A planted label and a planted token never appear in a URL, query string, response
+   header, `location`, log line (collected `console` output, including error paths) or any response but their own.
+   This proves absence in what the tests can see; Cloudflare's own request logs are off by config (C7, M10).
+10. **The dashboard bundles under the pinned toolchain.** `wrangler deploy --dry-run` (the pinned 4.160.1) bundles
+    `src/dashboard.mjs` with both packages; a test asserts the gate's import graph contains neither package.
 
-Not proven here (each named with its card): anything live (C7), the catalog, stats, register-app and metadata views
-(C5), the publisher (C6), iPhone persistence (C8).
+Not proven here: anything live (C7); app versions in the catalog, per-link stats, register an app, the definitions
+page (C5); the publisher (C6); iPhone persistence (C8).
 
 ## 3. Fit
 
 ### 3.1 How it really runs
 
-- **Code**: new modules in `src/` (flat, `.mjs` only: the deploy job checks out nothing else), entry
-  `src/dashboard.mjs`. The dashboard's pages, stylesheet and browser script are string constants in `.mjs` modules,
-  served from the Worker's own origin, because the deploy file set has no other file type.
-- **Bindings** (names only): `REGISTRY` (D1, read and write), `LABELS` (D1, read and write: labels, passkeys,
-  enrollment requests, challenges, the journal), `STATS` (D1, read; used by C5). No KV binding. Variables:
-  `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAIL`, `DASHBOARD_ORIGIN` (the relying-party id and expected origin
-  come from this variable, never from the request), `REGISTRY_GENERATION` (the same value the gate gets). Secret:
-  `ENROLL_CODE`, set only by Ben in the Cloudflare dashboard.
-- **Deploy path**: none in C4. The deployed dashboard stays inert. The real dashboard config (bindings and variables
-  above) is written by the workflow, so going real is a workflow change; C4 folds that change into C7's (one
-  workflow-change visit for Ben, not two). This is a deviation from plan 6.2's list ("C4 going real for the
-  dashboard") that removes a Ben sitting and changes no outcome; noted on C7.
-- **Dependencies**: `@simplewebauthn/server` 14.0.3 and `jose` 6.2.12, the versions the front desk already runs in a
-  Worker (studio-os front-desk `src/desk.ts`, `src/agent.ts`). Chosen over hand-written CBOR and COSE parsing
-  (instruction.try-native-before-custom; the hand-written route is about 130 lines of new cryptographic parsing).
-  Installed with `sandbox-run --net` (instruction.cbox-scope-is-not-authority) and `--ignore-scripts`; the lockfile
-  is reviewed whole. Consequence: `package.json` and the lockfile change, so the workflow's pinned hashes no longer
-  match and every deploy run after C4's merge refuses at the pin step until C7's workflow change moves the pins. That
-  is fail-closed, and between C4 and C7 no deploy is needed: both Workers are inert and the Cloudflare rollback (plan
-  2.6) does not use the workflow. The gate bundle does not import either package (a test asserts the gate's import
-  graph).
-- **Storage writes and their order** (D1 has no transaction across two databases; within one database each step is
-  one statement or one `batch`):
-  - *Mint*: labels row `minting` with the token hash, label, app, expiry -> registry `INSERT` link -> labels row
-    `shown`; the token is returned only after the last write. A `minting` row found later means the token was never
-    shown: reconcile revokes that link (journal-first) and marks the row `void`.
-  - *Revoke, pause all, un-pause*: journal entry `pending` (sequence number, kind, target, value) -> registry update
-    -> journal entry `applied`.
-  - *Renew*: refused for a revoked link (journal or registry); else one registry update of `expires_at`. Renewals
-    are not journaled: one lost to a restore fails closed (the link ends earlier).
-  - *Reconcile*: re-applies every journal entry in sequence order (revoke final; pause state ends at the latest
-    entry); revokes every registry link that has no labels row (an unknown link); revokes every `minting` link.
-  - *Close / reopen*: close sets registry `state.closed = 1`; reopen, only after a reconcile in the same restore flow
-    leaves zero pending, zero failed and zero unknown, sets `state.generation` to the dashboard's
-    `REGISTRY_GENERATION` and `closed = 0` in one statement.
-- **Registry schema**: unchanged (`schema/registry.sql` already has `closed`, `paused_all`, `generation`), so the
-  gate-dashboard contract does not change in C4 (DESIGN-deploy-boundary 4.9's compatible-steps rule holds trivially).
-  New: `schema/labels.sql`. Applying it to the live database is C7's.
-- **Rollback lever**: none needed in C4 (nothing deployed). For the code: revert the merge.
+- **Code**: new flat `.mjs` modules in `src/` (the deploy job checks out nothing else), entry `src/dashboard.mjs`.
+  Pages, stylesheet and browser script are string constants served from the Worker's own origin.
+- **Bindings** (names only): `REGISTRY` (D1, read/write), `LABELS` (D1, read/write: labels, passkeys, enrollment
+  requests, challenges, journal, restore flows), `STATS` (D1, read; C5). No KV. Variables: `ACCESS_TEAM_DOMAIN`,
+  `ACCESS_AUD`, `OWNER_EMAIL`, `DASHBOARD_ORIGIN` (relying-party id and expected origin; never from the request),
+  `REGISTRY_GENERATION` (the same value the gate gets in the same run). Secret `ENROLL_CODE`, set only by Ben.
+- **Deploy path**: none in C4; both Workers stay inert. Going real is a workflow change; C4 proposes folding it into
+  C7's (one visit for Ben, not two). That changes plan 6.2's list ("C4 going real for the dashboard"), so it is part
+  of the plan change in section 9, not assumed.
+- **Dependencies**: `@simplewebauthn/server` 14.0.3 and `jose` 6.2.12, the versions the front desk runs in a Worker
+  (instruction.try-native-before-custom; the hand-written alternative is about 130 lines of new cryptographic
+  parsing). Installed with `sandbox-run --net` and `npm install --ignore-scripts`; the lockfile is reviewed whole.
+  **Transition, stated:** the workflow pins the package files' hashes, so after C4's merge every deploy run refuses
+  at the pin step (before the key step; fail-closed) until C7's workflow change. Nothing needs a deploy in between:
+  both Workers are inert, and Cloudflare-side rollback (plan 2.6) does not use the workflow. C7 owns the new pins,
+  the lockfile review, the bundling evidence under the pinned toolchain and the paired config change (noted on C7).
+- **Two databases, no shared transaction.** Within one database each step is one D1 `batch` (all statements commit
+  or none). A conditional statement that matches no row does not fail a batch, so every guarded batch uses a
+  **claim**: its first statement sets a fresh random claim value on the guarded row only if the guard holds, and
+  every later statement in the batch is conditional on that row carrying that claim (`WHERE EXISTS (SELECT 1 ...
+  claim = ?)`); the handler then reads `meta.changes` of the first statement. A lost claim makes the whole batch a
+  no-op.
+- **Enrollment completion** (one `LABELS` batch): claim the registration challenge (unused, unexpired, same request,
+  same session) -> claim the request (waiting, unexpired, same session, same mode, conditional on the challenge
+  claim) -> insert the passkey (conditional on both claims) -> for mode `recover` only: delete every other passkey,
+  increment the credential-set revision, and void every unused action challenge. The mode (`add` or `recover`) is
+  fixed when the request is made. One waiting request at a time; a new one voids the old.
+- **Owner action authorization commit** (one `LABELS` batch): claim the action challenge (unused, unexpired, same
+  session, canonical bytes equal, stored credential-set revision equal to the current one, the asserting passkey
+  still present) -> update that passkey's sign counter -> the action's first durable write (a journal entry, or a
+  mint row), conditional on the claim. Verification happens before this batch; membership and revision are checked
+  inside it, so a passkey removed between verification and commit is refused. An action committed before a recovery
+  stands (it was authorized when it committed).
+- **Journal and registry effects.** Journal entries have a sequence number from `LABELS` and an immutable target:
+  link targets are `(token_hash, app)`, never `links.id` (a restored registry can reuse ids). Registry writes:
+  - *Cancel*: `INSERT INTO links (token_hash, app, expires_at, revoked) VALUES (?, ?, 0, 1) ON CONFLICT(token_hash)
+    DO UPDATE SET revoked = 1` -- so a cancel of a link the registry does not (yet) hold leaves a cancelled row that
+    blocks a later insert.
+  - *Pause all / un-pause*: `UPDATE state SET paused_all = ?, pause_seq = ? WHERE id = 1 AND pause_seq < ?` -- a
+    stale write is a no-op whatever order handlers finish in. This adds one column, `pause_seq`, to the registry's
+    `state` row; the gate's query names its columns and ignores it (compatible; the live schema does not exist yet).
+  - *Renew* (if kept): extends only. The signed action carries the resulting absolute expiry; `UPDATE links SET
+    expires_at = ? WHERE token_hash = ? AND revoked = 0 AND expires_at < ?`. Shortening is not offered (cancel and
+    make a new link). A renewal lost to a restore leaves the earlier, shorter expiry: fail closed. Not journaled.
+  - *Mint*: authorization batch writes the labels row `minting` (token hash, label, app, expiry) -> registry
+    `INSERT ... ON CONFLICT(token_hash) DO NOTHING` -> `LABELS`: `UPDATE labels SET state = 'shown' WHERE id = ?
+    AND state = 'minting'`; the token is returned only if that update changed one row. Cleanup of an abandoned mint
+    (by reconcile, for `minting` rows older than 10 minutes): one batch `UPDATE labels SET state = 'void' WHERE id = ?
+    AND state = 'minting'` plus a cancel journal entry conditional on it, then the cancel upsert. Either `shown` or
+    `void` wins, never both; a late insert after `void` hits the cancelled row. A lost acknowledgement after `shown`
+    commits means Ben may not have the link: the page says so, and U1 applies (cancel it, make a new one).
+- **Restore protocol** (plan 2.6 made durable; registry restore with `LABELS` intact). A `restore_flows` row in
+  `LABELS` holds the phase, the target generation and the journal sequence reconciled through. While a flow is not
+  `open`, the authorization batch refuses mint, renew and un-pause (they would widen access); cancel and pause stay
+  allowed (they only narrow, and are journaled).
+  1. `closing`: Face ID; registry `state.closed = 1`; after 60 s and a read-back the flow is `closed`. Target
+     generation = the registry's generation at close + 1, shown to Ben.
+  2. `closed` -> `generation_raised` when the dashboard's own `REGISTRY_GENERATION` equals the target. The workflow
+     deploys the gate first and stops on its failure, so a dashboard carrying the new value means the gate upload in
+     the same run succeeded. The page tells Ben not to roll the gate back during a flow. Residual, stated: a gate
+     not running the new generation at this point (a Cloudflare-side rollback against the page's instruction) would
+     accept a restored registry in the window between restore and step 4's re-close; C7 drills the order.
+  3. Ben runs the restore and taps "Restore done" -> `restored`.
+  4. Reconcile: re-close (`closed = 1`); re-apply every journal entry in sequence order (cancel upserts; pause by
+     `pause_seq`); cancel every registry link with no labels row and every `minting` row older than 10 minutes;
+     record the highest sequence applied; verify by reading back (every cancel target revoked, pause state equal to
+     the newest pause entry); any failure is listed and the flow stays `restored`.
+  5. Reopen (Face ID): one `LABELS` batch claims the flow only if phase `reconciled`, no journal entry is pending or
+     failed, and no sequence is above the reconciled one (a cancel during maintenance forces another reconcile); then
+     `UPDATE state SET generation = ?, closed = 0 WHERE id = 1 AND closed = 1`. A crash between the two re-applies the
+     registry write on the next load. Stale requests carry the flow id and phase and are refused if either moved.
+  Limit, stated: Time Travel cancels queries in flight, not handlers; a handler authorized before close that writes
+  after the restore can only cancel, pause, insert a minted link (blocked by cleanup or shown legitimately) or
+  extend a link that reconcile then checks; none reopens the gate.
+- **Rollback lever**: none needed in C4 (nothing deployed); for code, revert the merge.
 
 ### 3.2 Standards
 
-Rules in force: instruction.cross-model-review-security-architecture, instruction.review-rounds-until-aligned,
-instruction.public-repo-no-identifiers, policy.no-secret-location-disclosure (dashboard error text names no
-credential location), instruction.app-exposure-doors (dashboard is door 2, decision D1 e7317075),
-instruction.control-must-refuse-unsafe-case (Access and passkey count only after their Stage C refusals),
-instruction.mockup-first-ui, instruction.orient-the-person (every page says where Ben is and what comes next),
-instruction.browser-first-ui-debug, instruction.size-gates and plan section 5's 200-code-line stop,
-instruction.quality-thresholds, instruction.try-native-before-custom, instruction.cbox-scope-is-not-authority
-(dependency install in `sandbox-run`), instruction.never-commit-secrets. Principles: Lean (no per-app pause screen,
-no extra-passkey screen: the mockup has neither), Traceable, Composable. Repo contract: share-links `CLAUDE.md`
-(agents never write `.github/workflows/`, never merge; commit identity; history scan and guard before every push).
-Patterns: front-desk Access check (`src/agent.ts`) and passkey ceremonies (`src/desk.ts`). Directives: this is a
-studio project with no Project Directives page entries that C4 relies on beyond the decisions named above.
+Rules: instruction.cross-model-review-security-architecture, instruction.review-rounds-until-aligned,
+instruction.public-repo-no-identifiers, policy.no-secret-location-disclosure, instruction.app-exposure-doors (door 2,
+D1), instruction.control-must-refuse-unsafe-case (Access and passkey count only after Stage C refusals),
+instruction.mockup-first-ui, instruction.orient-the-person, instruction.browser-first-ui-debug,
+instruction.size-gates and plan section 5's 200-code-line stop, instruction.quality-thresholds,
+instruction.try-native-before-custom, instruction.cbox-scope-is-not-authority (`sandbox-run` for the install),
+instruction.never-commit-secrets, instruction.project-directives-read-first (the renew conflict, section 9).
+Principles: Lean (no per-app pause: neither the plan's C4 text nor the mockup asks for it), Traceable, Composable.
+Repo contract: share-links `CLAUDE.md`. Patterns: front-desk Access check (`src/agent.ts`) and ceremonies
+(`src/desk.ts`). DESIGN-deploy-boundary 4.9 (compatible steps): the one registry change (`pause_seq`) is additive.
 
 ### 3.3 Threats (who, past which control, what harm)
 
-- **D1 Stolen Access session** (a copied cookie or a phone left unlocked): past Access; cannot act (every action
-  needs a fresh UV assertion bound to the challenge), cannot enroll (needs the code set with the Cloudflare login).
-  Harm if both are stolen: an attacker with Ben's Cloudflare login already owns the account; accepted.
-- **D2 Replay or race of an assertion**: refused by the single conditional consume (`UPDATE ... WHERE used = 0`,
-  `meta.changes === 1`).
-- **D3 Action swap**: the page asks for Face ID for "revoke A" while a script submits "revoke B": refused, the
-  canonical action is stored with the challenge and compared byte for byte.
-- **D4 Cross-site request**: a foreign page posts to the dashboard with Ben's Access cookie: refused by the `Origin`
-  check and, independently, by D3 (it has no assertion).
-- **D5 Crash between two databases**: journal-first and mint-first-in-labels orders above; reconcile repairs.
-- **D6 Restore resurrects a revoked link**: generation lock (gate, C1a) + journal reconcile + reopen gated on zero
-  pending; unknown registry links are revoked.
-- **D7 XSS through a label or app name**: text-only rendering (`textContent`, no `innerHTML`), dashboard CSP
-  `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none';
-  base-uri 'none'; frame-ancestors 'none'`, validation (label 1-60 characters, no control characters).
-- **D8 Relying-party confusion**: RP id and origin from `DASHBOARD_ORIGIN`, never from the request.
-- **D9 Another key sets `ENROLL_CODE`**: a Cloudflare key with Workers Scripts edit can set a Worker secret. The
-  deploy key can (it is the deploy boundary, plan 2.5); the release key must not: C3b-1 found it can list scripts,
-  and its key-scope experiment must show it cannot write a secret. **Pending on C3b-1**; if it can, C4's ceremony
-  is not sound and goes back to Ben with a replacement-key recommendation.
-- **D10 Supply chain**: two new packages and their dependencies run inside a trusted runtime. Exact versions, the
-  lockfile reviewed whole, installs without scripts, the gate does not import them.
-- **D11 Lost phone (the "Pause all needs a passkey" gap)**: see 3.4.
+- **D1 Stolen Access session**: cannot act (fresh UV assertion per action) or enroll (code set with the Cloudflare
+  login). Both stolen: the attacker holds the account owner login; accepted.
+- **D2 Replay or race of an assertion or registration response**: claims (3.1).
+- **D3 Action changed after the challenge**: canonical bytes stored with the challenge, compared byte for byte; the
+  confirm sheet renders the server's frozen canonical action and is discarded if any input changes. Limit, stated:
+  this does not defend against dishonest dashboard script; the dashboard runtime is a trusted component (plan 2.1),
+  defended only by the deploy boundary.
+- **D4 Cross-site request**: `Origin` check, and D3 (no assertion).
+- **D5 Crash or stall between writes**: claims, journal-first, `pause_seq`, cancel upserts, mint `shown`/`void`.
+- **D6 Restore resurrects a link**: generation lock (C1a), restore protocol (3.1).
+- **D7 XSS through a label or app name**: `textContent` only, no `innerHTML`; CSP `default-src 'none'; script-src
+  'self'; style-src 'self'; connect-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none';
+  frame-ancestors 'none'`; label 1-60 characters, no control characters.
+- **D8 Relying-party confusion**: RP id and origin from `DASHBOARD_ORIGIN` only.
+- **D9 Another key sets `ENROLL_CODE`**: a key with Workers Scripts edit can set a Worker secret. The deploy key can
+  (it is the deploy boundary). The release key was seen able to list scripts; listing neither proves nor disproves
+  secret writes. **Prerequisite:** C3b-1's key-scope result must show the release and discovery keys cannot write a
+  Worker secret or script before C4a is Defined; if either can, the ceremony goes back to Ben with a replacement-key
+  recommendation.
+- **D10 Supply chain**: exact versions, lockfile reviewed whole, installs without scripts, gate imports neither.
+- **D11 Lost phone**: 3.4. "User verification" means Face ID or the device passcode: WebAuthn's UV flag does not say
+  which; pages say "Face ID" because that is what Ben sees, the design claims only UV.
 
 ### 3.4 Stopping all friend access when Ben's passkey is unavailable
 
-Plan 2.6 gives one emergency stop, "pause all", and it needs a passkey; the plan does not say what Ben does when the
-phone holding it is gone. Route, in order of preference (no new credential, no spending, no new authority; every
-step uses logins Ben already holds):
+Plan 2.6's emergency stop, Pause everything, needs a passkey; the plan is silent on the lost phone. Route, using only
+logins Ben already holds (no new credential, no spending, no new authority):
 
-0. **Often nothing is lost.** A passkey saved to iCloud Keychain or 1Password syncs to Ben's other devices; on any of
-   them he signs in through Access and taps Pause all as usual. The lost phone cannot use the passkey without its
-   Face ID or passcode.
-1. **Recover, then pause** (minutes; keeps the dashboard's own record): on any device, Access sign-in -> "Recover:
-   replace all passkeys" -> set `ENROLL_CODE` with the share-account Cloudflare login -> new passkey -> Pause all.
-   Recovery removes every old passkey in the same update.
-2. **Immediate stop without the dashboard** (seconds; for "friends must stop now" or "the dashboard is unreachable"):
-   in the Cloudflare dashboard, signed in with the share-account login, turn off the gate Worker's workers.dev route.
-   Every friend request then fails at Cloudflare's edge, before any studio code. Then do step 1 and Pause all, and
-   only then turn the route back on (the gate then refuses everyone because of the pause). Stated limits: the next
-   deploy turns the route on again (the configs say `workers_dev: true`), so Pause all must be set before any deploy;
-   the dashboard cannot see the route state, the daily checker (M8) does. The exact taps are FROM MEMORY: C7 proves
-   them on the deployed service before any friend link exists, and writes them into the go-live steps.
-   Rejected alternatives: rolling the gate back to an inert version (works too, but picking the right version among
-   many on a phone is error-prone; kept as the backup in plan 2.6); writing `paused_all` by hand in the D1 console
-   (bypasses the journal, so a later restore could undo it silently, and a typing slip on a phone could break the
-   state row).
+0. **Often nothing is lost.** A passkey in iCloud Keychain or 1Password syncs; on another device of his, Ben signs in
+   through Access and taps Pause everything. The lost phone cannot use the passkey without its Face ID or passcode.
+1. **Recover, then pause** (minutes; keeps the dashboard's record): first sign the lost phone out of his password
+   store if he can (recovery removes credentials, not devices: a new passkey that syncs back to a store the lost
+   phone can still open is usable there); then Access sign-in on any device -> Menu > Lost your phone? -> set
+   `ENROLL_CODE` with the share-account Cloudflare login -> new passkey -> Pause everything.
+2. **Immediate stop without the dashboard** (when friends must stop before step 1 can finish, or the dashboard is
+   unreachable): signed in to Cloudflare with the share-account login, turn off every public address of the gate
+   Worker (its workers.dev route; preview URLs are already off by config, `preview_urls: false`). Then: approve no
+   deploy run until step 1 is done (a deploy turns workers.dev back on); do step 1 and Pause everything; turn the
+   route back on only after the dashboard shows the pause confirmed in the registry. The dashboard cannot see route
+   state; the daily checker (M8) reports it, which is detection, not enforcement. The taps and the cutoff time are
+   FROM MEMORY and unproven: **C7 drills them** on the deployed service before any friend link exists -- discover
+   every reachable gate address, test a held cookie and a fresh link on each, measure the time to refusal -- and
+   writes the measured route into Ben's go-live steps. Rejected: rolling the gate back to an inert version (kept as
+   plan 2.6's backup; error-prone to pick on a phone); writing `paused_all` in the D1 console (bypasses the journal
+   and the `pause_seq` fence, so a later reconcile or restore can undo it).
 
-This is how-work inside approved decisions (P1, plan 2.6 recovery by the Cloudflare dashboard), so it is not a Ben
-decision. Two follow-ons: the mockup's recovery screen says "use the close-for-restore steps or the Cloudflare
-sign-in", but close for restore needs a passkey too; the C4 pages use the route above instead (copy in section 6),
-and the mockup should be corrected to match before Ben approves it. And the lost-phone route goes into C7's go-live
-steps sheet, with the route-toggle drill.
+This is how-work inside approved decisions (P1, plan 2.6), so it is not a Ben decision. It is new plan text, so it
+goes into the plan version of section 9. Mockup follow-on: the v2 Lost phone sheet says "The lost phone stops
+working here" and "pause everything first if someone may have it"; both overclaim (pause needs a passkey; synced
+passkeys can follow the phone). Copy for C4 (to be folded into the mockup before Ben approves it): "Replaces all
+your passkeys. Links already sent keep working. If someone may have the phone, sign it out of your password manager
+first. To stop every link at once without a passkey, use the stop steps in your go-live sheet."
 
 ### 3.5 Size and the split
 
-Measured anchors: C1a's whole authorization boundary is 120 code lines; C3a-2 came in at 252. Estimate for C4 as
-written, code lines only (tests excluded):
+Anchors: C1a's whole authorization boundary is 120 code lines; C3a-2 came in at 252. Code lines only (tests
+excluded), with r1's fences included:
 
 | Part | Code lines |
 |---|---|
-| Access check (`jose`) | 30-40 |
-| Passkey ceremonies and verification (`@simplewebauthn/server`) | 60-80 |
-| Enrollment requests, challenges, passkey store, canonical action encoding | 80-100 |
-| Labels schema, mint, revoke, renew, pause, journal, reconcile, close, reopen | 120-150 |
-| Router, origin and response helpers | 40-50 |
-| Pages, stylesheet and browser script for the section 6 screens | 200-250 |
-| **Total** | **530-670** |
+| Access check; passkey store; action challenges; claim helper; assertion verification and authorization commit | 150-190 |
+| Enrollment, add and recovery ceremonies; their two sheets | 140-180 |
+| Labels and journal tables; mint, cancel, renew, pause, un-pause; ordering fences | 150-190 |
+| Restore protocol (close, generation, reconcile, verify, reopen); its one screen | 140-180 |
+| Pages: menu shell, apps list, links rows, new-link sheet, confirm sheet, shown-once, cancel, pause | 150-190 |
+| **Total** | **730-930** |
 
-That is about three times plan section 5's 200-code-line stop and more than one session. Proposed re-cut (each part
-is one session, keeps C4's outcome and order, and C5 then depends on the last part):
+Proposed re-cut into five cards, each under 200 at its upper estimate and one session, in this order, keeping
+every C4 outcome (each outcome lands in exactly one card) and C5 depending on the last:
 
-- **C4a -- who is Ben** (about 170-220): Access check; enrollment and recovery ceremonies; the owner-action challenge
-  primitive and its verification; `schema/labels.sql` tables for passkeys, enrollment requests and challenges;
-  outcomes 1, 2, 3 and the matching Stage C rows (outcome 7), proven on a stub action.
-- **C4b -- what Ben can do** (about 160-200): labels and journal tables; mint, revoke, renew, pause all, un-pause,
-  reconcile, close and reopen as JSON routes behind C4a's primitive; outcomes 4, 5, 6, 9 and the rest of 7.
-- **C4c -- the pages** (about 200-250): the section 6 screens over C4b's routes; outcome 8. If it measures over 200
-  at its own refinement, the restore wizard moves to C5.
-
-A split creates new cards, so it is Ben's decision (as for C3b, item ef7136fb). Until he answers, C4 stays one card,
-not Defined.
+- **C4a -- who is Ben**: outcomes 1, 3 (on a stub action), 7 (its rows), 10.
+- **C4b -- passkeys**: outcome 2 and its sheets, 7 (its rows).
+- **C4c -- link actions**: outcomes 4 (server), 5, 9, 7 (its rows).
+- **C4d -- restore**: outcome 6 and its screen, 7 (its rows).
+- **C4e -- the pages**: outcomes 4 (page), 8.
+No scope moves to C5. Each new card gets its own refinement (drawn from this file), its own Codex review before
+Defined and before merge, and a launch by Ben. A part measured over 200 at its own refinement is re-split then.
 
 ## 4. Epic outcomes moved and dependents
 
-Moves O2 (hand out), O4 (control), O7 (only Ben holds the keys: the dashboard's half) and the plan 2.6 recovery
-promise; measures M2 and M4 (their F parts), M7 Stage C (fixtures half), M10 (dashboard). Depends on: C3b-1 (Access
-attached and probed; the release-key secret-write result, D9), C3b-2 (D1 Time Travel behaviour, which outcome 6's
-fake must mirror), the mockup approval (e5e94226). Cards that depend on C4: C5 (views over C4's routes and
-primitive), C7 (live deploy, ceremony and drills).
+Moves O2 (hand out), O4 (control), O7 (the dashboard's half) and plan 2.6's restore promise; measures M2 and M4 (F
+parts), M7 Stage C (fixtures half), M10 (dashboard). Depends on: C3b-1 (Access attached and probed; the key-scope
+negative results, D9), C3b-2 (D1 Time Travel behaviour, mirrored by outcome 6's fake), the mockup approval, and the
+plan change of section 9. Depended on by: C5 (views over C4's routes), C7 (live deploy, ceremony, drills).
 
 ## 5. Measures (instruction.major-feature-refinement-measures)
 
-C4 changes who can approve what, so it states its measures. After C7 ships the dashboard:
-- **M7 Stage C live**: every attempt in outcome 7 refused on the deployed service, read at C7 and on every dashboard
-  change (live rows reuse C4's fixture rows).
-- **Action binding**: for every owner action in a live session, the journal or labels row and the consumed challenge
-  name the same canonical action; read by C7's drill and by /verify on every dashboard change.
-- **Revoke lands**: M4, refused within 60 s after Ben's revoke, read by the checker at go-live and each gate change.
-- **Restore safety**: in C7's drill, no success response between close + 60 s and reopen; canary 2 stays refused.
-Fit by the how blocks: role (Ben = sole link issuer and approver; dashboard Worker = enforcer of his signature),
-performer (Ben on iPhone Safari; the dashboard Worker), tool (dashboard pages; Cloudflare dashboard for the code and
-the emergency route toggle), resource (registry, labels D1; passkeys; enrollment codes), work (enroll once; per link
-mint, revoke, renew; restore rarely), authority (Access + passkey per action; code set only with the Cloudflare
-login; nothing delegated to agents). None of the six is "does not apply".
+After C7 ships the dashboard: **M7 Stage C live** -- every outcome-7 attempt refused on the deployed service, read
+at C7 and on every dashboard change; **action binding** -- every consumed challenge and its journal or labels row
+name the same canonical action, read at C7's drill and by /verify on each dashboard change; **cancel lands** -- M4,
+refused within 60 s, read by the checker at go-live and each gate change; **restore safety** -- in C7's drill, no
+success response between close + 60 s and reopen, canary 2 stays refused; **emergency stop** -- C7 measures the
+route-off cutoff time on every gate address.
+Fit by the how blocks: role (Ben the sole issuer and approver; the dashboard Worker enforces his signature);
+performer (Ben on iPhone Safari; the dashboard Worker); tool (dashboard pages; the Cloudflare dashboard for the code
+and the emergency stop); resource (registry and labels D1, passkeys, enrollment codes); work (enroll once; per link
+make, cancel; restore rarely); authority (Access + UV assertion per action; enrollment only with the Cloudflare
+login; nothing delegated to agents). None is "does not apply".
 
-## 6. UI contract (from the mockup under item e5e94226)
+## 6. UI contract (v2 mockup, item e5e94226, not yet approved)
 
-C4 builds these screens, with the mockup's wording unless changed below. Every page carries the footer "Passkeys: N,
-last changed <date>" and a "Where you are / what next" line.
-
-1. **First-time setup**, steps 1-3 plus done: add a passkey (0 on file) -> one-time code (30 minutes, one use) with
-   the three Cloudflare steps and the "never into a chat" warning -> "I saved it, continue" -> Face ID -> "Passkey
-   added", with the reminder to delete the used secret. The mockup's placeholder for the 1Password item stays out of
-   the public repo: the page says "the share-account Cloudflare login" and the exact item name goes in Ben's go-live
-   steps in chat (policy.no-secret-location-disclosure).
-2. **Make a link**: app, private label, 3/14/30/90 days ("Ends <date>, 00:00 UTC", the UTC midnight that many days
-   after today), the shown-once note -> "Make link (Face ID)".
-3. **Link made, shown once**: the link, "Copy link", the send-only-to-them note, "I copied it, show my links".
-4. **Links for an app** (C4's minimal list): label, state (active, paused, revoked, "revoke not confirmed"), end
-   date, Revoke and Renew. The opens, days active, last seen, previews and "may be incomplete" columns and their
-   definitions are C5's.
-5. **Revoke one**: confirm text, "Revoke (Face ID)", and the two result states ("Revoke not confirmed yet" / "Revoked").
-6. **Renew**: days picker as in 2, "Renew (Face ID)".
-7. **Pause all / un-pause**: the mockup's emergency-stop text; "Pause everything (Face ID)"; when paused, a banner
-   and "Un-pause (Face ID)".
-8. **Recovery**, steps 1-4 plus done, as the mockup, with one copy change: "Links already sent keep working. If you
-   fear someone has the phone and you cannot use a passkey on another device, finish this recovery and then tap
-   Pause all; to stop friends at once, turn off the gate's address in Cloudflare (steps in your go-live sheet)."
-9. **Close for restore**: the five-step wizard, "Close the gate (Face ID)", the step-2 wait for the raised
-   generation, "Restore done, reconcile", the reconcile result ("N of N entries applied, 0 failed", plus unknown and
-   never-shown links revoked), and "Reopen the gate (Face ID)", locked until the result is clean.
-
-Not in C4: My apps catalog with versions, stats, register an app (C5). The mockup's "Your phone asks for Face ID to
-approve exactly ..." is kept, but the words are shown on the page; the Face ID sheet itself shows only the site name.
+Screens C4 builds, with the mockup's wording unless changed here:
+1. **Apps** (home): each app with its active-link count and "New link"; tap an app for its links. (The release
+   version line, "Friends always get the newest release, x", is C5's: the dashboard has no releases binding today.)
+2. **Links for an app**: compact rows, each with its name, state and end date and a Cancel button; a "Cancelled (n)"
+   group. The opens, last seen and "may be incomplete" parts of each row are C5's.
+3. **New link sheet**: who is it for (label), 3 / 14 / 30 days ("Ends <date>", the UTC midnight that many days
+   after today), "Make link".
+4. **Confirm sheet**: names the action in plain words from the server's canonical action, "Use Face ID", "Not now".
+5. **Link ready, shown once**: the link, "Copy link", "Shown once. Copy it now or cancel it and make a new one.",
+   "Done"; plus, after a lost response, "If you did not see a link, cancel it and make a new one."
+6. **Cancel**: confirm text, "Cancel link" / "Keep it", then "Cancelled" or "Not confirmed yet" (the pending state).
+7. **Menu** (top right): Lost your phone? (first), Pause everything, Register an app (C5), Close for restore,
+   Passkey setup (the entry point for adding a passkey, and for first enrollment when none exists), What do these
+   mean? (C5).
+8. **Pause everything**: the mockup text, then "Paused"; when paused, a banner and "Un-pause" (Face ID).
+9. **Lost phone** and **Add your passkey**: the mockup's code / "I saved it" / "Use Face ID" sheets, with the copy
+   change of 3.4, and the reminder to delete the used secret.
+10. **Close for restore**: one screen showing the current phase and only the next allowed button (Close the gate;
+    waiting for generation N; Restore done; Reconcile with its result; Reopen, locked until clean).
+Every page keeps "Passkeys: N, last changed <date>" in the Menu. The exact 1Password item is never in the repo; it
+goes in Ben's go-live steps in chat (policy.no-secret-location-disclosure).
 
 ## 7. Captures
 
-Open captures linked to epic ac2d3da0 (Brain search 2026-11-28): **b19a0ce0** (clean steady-state release: merge in
-the GitHub app, deploy prompt only when the service changes) -- left, with reason: it changes the main lock and the
-deploy workflow, is its own security-reviewed card, and C4 deploys nothing, so C4's merge asks use the merge route in
-force when they are made. The C3b-1 card's notes that touch C4: Access is attached in C3b-1; the Access team domain is
-in the deny list (never committed here); the release key can list Worker scripts (D9).
+Open captures linked to epic ac2d3da0 (Brain search 2026-11-28): **b19a0ce0** (clean steady-state release) -- left,
+with reason: it changes the main lock and deploy workflow, is its own security-reviewed card, and C4 deploys
+nothing; C4's merge asks use the merge route in force when they are made.
 
 ## 8. Ben moments
 
-1. **Mockup approval** (taste; instruction.mockup-first-ui; item e5e94226): before the build starts; blocking.
-2. **The split** (launch; plan section 5 and playbook.sprint refinement): approve C4a, C4b, C4c in order, replacing
-   C4; blocking for Defined; item drafted by this refinement, filed by the coordinator.
-3. **Each merge** (authority; repo procedure: agents never merge): one standard merge ask per C4 pull request (link,
-   Safari, the current merge route; reject the run it starts, since the pins refuse it and nothing would change).
-No deploy, credential, spending or passkey step in C4: the live ceremony is C7's sitting 3. Grouped: 1 and 2 can be
-answered in one decision-page sitting.
+1. **Mockup approval** (taste; instruction.mockup-first-ui; item e5e94226), including the renew question of
+   section 9 and the 3.4 copy change; blocking the build.
+2. **The split and the plan change** (launch and plan; section 9): one decision; blocking for Defined.
+3. **Each merge** (authority; agents never merge): one standard merge ask per PR, with its link.
+No deploy, credential, spending or passkey step in C4; the live ceremony is C7's sitting 3. 1 and 2 can be answered
+in one decision-page sitting.
 
-## 9. Pending
+## 9. Pending (none of these is settled by this refinement)
 
-- Mockup approval (e5e94226), with the recovery copy change of section 6 item 8 folded into the mockup first.
-- Ben's split decision (section 3.5).
-- C3b-1: Access attached and probed on the inert dashboard; release-key secret-write result (D9).
-- C3b-2: D1 Time Travel restore behaviour, mirrored by outcome 6's fake.
-- Plan text: 2.6 gains the lost-phone route of 3.4 and 6.2 loses "C4 going real" (C7 carries it), in the next plan
-  version.
+- **Renew vs the approved outcomes.** Outcome 4 (573c1758, Ben's words): "Control: revoke or renew any link in one
+  tap". The v2 mockup drops Renew ("no Renew"). That conflicts with a decision, so it is Ben's
+  (instruction.project-directives-read-first): keep renew (one more button per row), or drop it from outcome 4 (an
+  expiring friend gets a new link instead). Until he answers, C4c keeps the extend-only renew route and the pages
+  show no Renew button.
+- Mockup v2 approval (e5e94226), with the 3.4 copy change folded in first.
+- The plan change, for Ben with the split: C4 replaced by C4a-C4e in order; plan 6.2's "C4 going real" moved to C7;
+  plan 2.6 gains the lost-phone route of 3.4; plan 2.6's restore steps gain the durable protocol of 3.1.
+- C3b-1: Access attached and probed; release and discovery keys shown unable to write a Worker secret or script.
+- C3b-2: D1 Time Travel restore behaviour (what the fake of outcome 6 must mirror).
+
+## 10. Codex r1 findings and answers
+
+| # | Class | Answer |
+|---|---|---|
+| 1 | fix-now | Claim pattern (3.1); enrollment completion batch; mode fixed at request; outcome 2 adds two-response, concurrent-recovery and per-statement fault tests |
+| 2 | fix-now | Credential-set revision and passkey presence checked inside the authorization commit; recovery voids challenges; interleaving tests (outcome 3) |
+| 3 | fix-now | Mint `shown`/`void` race resolved by conditional updates; cancel upsert blocks a late insert; lost acknowledgement handled by U1 copy (3.1, screen 5) |
+| 4 | fix-now | `pause_seq` fence; immutable `(token_hash, app)` targets; cancel upsert for an absent target; reversed-completion tests (outcome 5) |
+| 5 | fix-now | Durable `restore_flows` in `LABELS`, fresh target generation, re-close, verify, reopen claim; mixed-pair residual stated; scope "labels intact"; crash, repeat, stale and concurrent tests (outcome 6) |
+| 6 | fix-now | Renew extends only, resulting expiry signed; and renew itself is now a Ben question (section 9) |
+| 7 | fix-now | Claims UV, not Face ID; D3 limit stated; confirm sheet from the frozen action; recovery copy no longer promises the device stops (3.4) |
+| 8 | fix-now | Route stated as conditional and unproven; deploy hold; re-enable only after the pause is confirmed; C7 drills every address with cookie and fresh link and measures |
+| 9 | fix-now | Harness at the top of section 2: production router, real adapters, real WebAuthn, fault and interleaving wrapper, console capture, back-forward checks, WebKit and Chromium evidence separated |
+| 10 | gap | Transition stated in 3.1; C7 owns pins, lockfile, bundling and config; dry-run bundle in C4 (outcome 10); the C7 fold goes to Ben as a plan change |
+| 11 | drift | Five parts each under 200 at the upper estimate; no transfer to C5 |
+| 12 | gap | Menu > Passkey setup is the entry point; test in outcome 2 |
+| 13 | gap | Prerequisites listed in sections 4 and 9 |
 
 Refined 2026-11-28 against share-links@06afbd9 (main), studio-os@7bb5402 (main), plan spec/share-links-plan-v5@159919e,
-front-desk@528b285 (patterns only).
+front-desk@528b285 (patterns only), mockup v2 (scratch copy, 2026-11-28).
