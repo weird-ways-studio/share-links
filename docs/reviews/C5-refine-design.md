@@ -1,4 +1,6 @@
-<!-- Refinement of card C5 (Brain task eb3fb448), share links dashboard views, epic ac2d3da0. v3, 2026-11-29.
+<!-- Refinement of card C5 (Brain task eb3fb448), share links dashboard views, epic ac2d3da0. v4, 2026-11-29.
+v4 folds in the Fable r2 recheck (REVIEW-fable-C5-refine-r2.md: 0 fix-now, aligned; its open gaps 7, the #8
+boundary and new A-I, section 11). The v4 wording follows r2's own suggested fixes and has had no further round.
 v3 answers the Fable r1 review (REVIEW-fable-C5-refine-r1.md: 3 fix-now, 6 gaps, 2 drift, 4 later; section 10),
 reviewed under Ben's one-action exception recorded on the card (exception_2026_11_29).
 v2 folds in Ben's answer to call C5-V: decision 32363509 (signed page answer 86530ee5 on item 0c24182a, option B,
@@ -6,7 +8,7 @@ v2 folds in Ben's answer to call C5-V: decision 32363509 (signed page answer 865
 Written against share-links build/c4e @65c881c (stacked: build/c4 b1fbcbf, build/c4b 0c91e37, build/c4c 9bc7d93),
 main @06afbd9 (C3a-2 checker merged), and studio-os spec/share-links-plan-v5 (plan v5 + v5.1). Not yet reviewed by
 another model family; the card cannot be Defined before that review aligns. -->
-# C5 refinement: dashboard views (v3)
+# C5 refinement: dashboard views (v4)
 
 Card C5 (eb3fb448), kind build, epic ac2d3da0, launched by Ben's plan approval (L1 453d8a3a). Plan v5 sections used: 1
 (O1, O6, O9; M1, M6, M9, M10; the Open / Day active / Last seen / Completeness definitions), 2.1, 2.4, 2.10, 4 (T13,
@@ -53,9 +55,14 @@ each labelled with its browser. C5 deploys nothing.
    validated in JS (outcome 2) and aggregated in JS, never by SQL `SUM`/`MAX`; a count row dated before its own
    label's UTC creation day is ignored (S2). **A shown label with no registry link** (after a restore) gets state
    `missing`, no numbers, and reads "Link missing (restored?)"; it is never "active" and never "Not opened yet".
+   Precedence: cancelled (journal applied) and ended win over missing; `not_confirmed` (cancel pending) wins over
+   missing; a missing row keeps its Cancel button (cancelling writes the tombstone that blocks a later re-insert).
+   Home's per-app active counts use the same registry id read (chunked, across all shown labels), so Home never
+   counts a missing link as active.
    **Row text, every row kind** (provisional wording, section 8): an active or paused link with opens: "Opened 23
-   times on 5 days · last 2h ago" (paused prefixed "Paused · "), plus "· 2 previews" when previews > 0; with none:
-   "Not opened yet · ends 12 Dec"; ended and cancelled: "Ended 12 Dec · opened 4 times on 2 days" / "Cancelled ·
+   times on 5 days · last 2h ago" ("Paused · " prefixed while the global pause is on; there is no per-link pause), plus "· 2 previews" when previews > 0; with none:
+   "Not opened yet · ends 12 Dec"; cancel pending: "Cancel not confirmed yet · opened 4 times on 2 days"; ended and
+   cancelled: "Ended 12 Dec · opened 4 times on 2 days" / "Cancelled ·
    never opened" (the cancel date when the journal entry holds it); the "may be incomplete" tag and "Stats
    unavailable" apply to every row kind. Evidence: tests seed counts and gaps and assert the JSON and the rendered
    text for: no counts; opens on several days; previews only on a day (NULL `last_seen`, still "Not opened yet",
@@ -65,12 +72,15 @@ each labelled with its browser. C5 deploys nothing.
    rows.
 2. **Stats never pretend.** If `STATS` is unbound, or any stats or gaps read throws (the gaps read alone included),
    every row says "Stats unavailable" and no row says "Not opened yet"; the links, cancel and make actions still
-   work. Each raw `counts` row is validated before aggregation: `day` matches `^\d{4}-\d{2}-\d{2}$`; `opens` and
+   work. If the registry id read fails, every row says "Stats unavailable" and no row is called active or missing.
+   Each raw `counts` row is validated before aggregation: `day` matches `^\d{4}-\d{2}-\d{2}$`; `opens` and
    `previews` are non-negative safe integers; `last_seen` is NULL exactly when `opens = 0`, otherwise a non-negative
-   safe integer no later than now; running totals stay safe integers. One bad row makes that link's row "Stats
-   unavailable" (not the whole page). Evidence: fault tests through the fake's failing-statement wrapper (counts read,
-   gaps read, registry id read) and planted rows: a real-valued count (`1e309`), a string count, `opens > 0` with
-   NULL `last_seen`, a future `last_seen`, a bad `day`, and a valid preview-only row (stays valid).
+   safe integer no later than now + 60 s (clock skew between the gate and the dashboard); a `day` after today's UTC
+   day is a bad row; running totals stay safe integers. One bad row makes that link's row "Stats
+   unavailable" (not the whole page). Evidence: fault tests (counts read, gaps
+   read, registry id read) through a read-failure hook added to test/fake-d1.mjs for plain `.all()`/`.first()`
+   reads (test code only; today the fake injects failures only inside `batch()`) and planted rows: a real-valued count (`1e309`), a string count, `opens > 0` with
+   NULL `last_seen`, a `last_seen` 30 s ahead (valid) and 5 min ahead (bad), a bad `day`, tomorrow's `day`, and a valid preview-only row (stays valid).
 3. **Catalog shows names, and the release line carries no number.** Home lists each registered app by its display
    name (fallback: its short name) with its active-link count; the app page shows "Friends always get the newest
    release." with no version (decision 32363509). The dashboard reads no release storage: the router and every
@@ -81,9 +91,10 @@ each labelled with its browser. C5 deploys nothing.
    number.
 4. **Register an app.** Menu > "Register an app" opens the mockup's sheet ("Adds a finished static app to your
    list.", Short name, Name, Register). It is an owner action `register` with fields `[app, name]` (canonical action
-   via `canonicalAction`; `app` must match the gate's app rule `^[a-z0-9-]{1,40}$`, `name` the label rule, 1-40
-   characters), signed with Face ID like every other action; the confirm sheet reads "Register <app> as <name>"
-   (and the client's `words()` gets an explicit `register` branch; its default branch, for any kind it does not
+   via `canonicalAction`; `app` must match the gate's app rule `^[a-z0-9-]{1,40}$`, `name` the label rule's characters,
+   1-40 long, on write and on read), signed with Face ID like every other action; the confirm sheet reads "Register <app> as <name>"
+   when the app is new, and "Rename <app> to <name>" when it is already in the loaded list (the client's `words()`
+   gets an explicit `register` branch that consults `data.apps`, as the cancel branch consults `data.links`; its default branch, for any kind it does not
    know, shows the raw canonical action instead of falling through to "Un-pause every link").
    Order across the two databases, as C4c's: the authorization batch's one completion statement is an upsert into
    `app_names` (`INSERT ... SELECT ... WHERE <guard> ON CONFLICT(app) DO UPDATE SET name = excluded.name,
@@ -93,7 +104,10 @@ each labelled with its browser. C5 deploys nothing.
    it sets the display name and re-inserts the registry row if a restore removed it; there is no "Already
    registered" answer. `applyPending` re-applies pending registrations on load, but only those younger than 10
    minutes (the mint bound); an older pending one is marked `void` and the page says "Registration not confirmed --
-   register again". An `applied` row whose app is missing from the registry is shown "Not in the link list
+   register again". A void row is not compensated (unlike a voided mint): if its registry insert had landed and only
+   the `applied` write was lost, the app stays in the registry and shows by its short name with the "not confirmed"
+   line, and a void row's name is never displayed. Accepted: registering grants nothing until a link is minted for
+   it. An `applied` row whose app is missing from the registry is shown "Not in the link list
    (restored?) -- register again"; it is never re-registered automatically (re-widening access after a restore is
    Ben's tap). Evidence: happy path; a second register (renames, one row, challenge consumed, registry unchanged);
    register over an `applied` row whose registry row is gone (re-inserted); the "Not in the link list" row; a
@@ -115,8 +129,9 @@ each labelled with its browser. C5 deploys nothing.
    onerror=...>` in `apps` and in `app_names.app`, a display name with HTML or `</script>`, a count of
    `"1e309"` -- each renders as literal or "invalid" text in both browsers, no `pageerror`, no dialog, no request
    other than the dashboard's own; a static test asserts the client source contains no `innerHTML`, `outerHTML`,
-   `insertAdjacentHTML`, `document.write`, `eval` or `new Function`, and that every `el()` attribute value is a
-   literal or a fixed-set value (no database value reaches `setAttribute`); a static test asserts no dashboard
+   `insertAdjacentHTML`, `document.write`, `eval` or `new Function`; `el()` gets an allow-list of attribute names
+   (`id`, `for`, `maxlength`, `autocomplete`, `role`, `type`, and `href` fixed to `#`) and throws on any other, with a
+   unit test that it rejects `src`, `style`, `on*` and any `href` but `#`; a static test asserts no dashboard
    statement against `env.STATS` contains `INSERT`, `UPDATE`, `DELETE`, `REPLACE` or `CREATE`.
 7. **M10 holds.** Display names live only in `LABELS` and Ben's authenticated responses; never in the registry, the
    gate, a URL or a log (the C4 leak harness, extended to the new route and fields).
@@ -135,7 +150,7 @@ restore (C4d).
   160 lines. The gate is not touched: the dashboard keeps its own copy of the app rule (src/dash-links.mjs `APP`)
   and a test asserts its source equals the gate's (src/gate-auth.mjs), so C5 is not a gate change. Client: `src/dash-client.mjs` (rows, release line, register sheet, menu
   item, definitions).
-- **Schema:** `schema/labels.sql` gains `app_names` (app PK, name CHECK 1-40, state pending/applied, claim,
+- **Schema:** `schema/labels.sql` gains `app_names` (app PK, name CHECK 1-40, state pending/applied/void, claim,
   created_at). Nothing is deployed, so the schema file is the migration; C7 creates the databases from these files.
 - **Bindings:** reads `STATS` (already planned for the dashboard: plan 2.1, checker live set). No new binding; no
   releases binding (decision 32363509); the checker's expected dashboard set is unchanged.
@@ -146,11 +161,13 @@ restore (C4d).
 
 ### 3.2 Standards
 
-Rules: cross-model-review-security-architecture (Codex before Defined and before the merge ask),
+Rules: cross-model-review-security-architecture (the pre-Defined review ran as Fable r1-r2 under Ben's recorded
+one-action exception, which ends at this alignment; the review before the merge ask is the other family's again
+unless Ben says otherwise),
 public-repo-no-identifiers, size-gates, never-commit-secrets, build-and-tests-before-done, verify-before-done,
 mockup-first-ui (mockup v2 approved; the row and definitions wording changes are provisional picks, section 8).
 Principles: Lean (no stats history view, no charts), Traceable, DRY (the one duplicated app rule is pinned equal by a
-test, so the gate stays unchanged), Native-first (no new package). Project contracts (with the plan text decision 32363509 changes, section 9): plan 2.1 bindings, 2.4 (text-only rendering, CSP, metadata validation), 2.10
+test, so the gate stays unchanged), Native-first (no new package). Project contracts (with the plan text decision 32363509 changes, section 9): plan 2.1 bindings, 2.10
 (registration after adoption), section 1 definitions; 2.4's text-only rendering and CSP (its release-metadata bullet now covers app and display names only); C4
 refinement v5 3.1 (one guard per batch, claim pattern),
 section 6 (UI contract, screens 1, 2 and 7 have C5 parts). Decisions relied on: 5713a8d9, 32363509, 737e70f6,
@@ -186,9 +203,11 @@ project directives page was found for studio-os share links; the decisions above
 Code lines, tests excluded (estimate, re-itemised after r1 finding 8): chunked reads, row validation and JS
 aggregation 45-55; display names, invalid and missing rows in overview 15-20; register upsert, re-apply with the
 10-minute bound, restored rows 35-45; client rows for every kind, relative time, plurals and tags 35-45; release line,
-register sheet, menu item, `words()` branches, definitions 25-30; schema 8. **Total about 165-205.** At or past the
-200-line gate. **Proposed split (for Ben; not applied):** C5a views (outcomes 1-3, 5, 6, 8's views part; about
-110-130, read-only) and C5b register an app (outcome 4, 7, 8's register part; about 55-75, a new access-widening
+register sheet, menu item, `words()` branches, definitions 25-30; schema 8; v4 additions (`el()` allow-list,
+rename wording, missing-row precedence on Home) 10-15. **Total about 175-215; the r1 reviewer's own estimate was
+190-230.** At or past the
+200-line gate. **Proposed split (for Ben; not applied):** C5a views (outcomes 1-3, 5, 6, 8's views part, plus the `app_names`
+schema, its read path and the M10 harness for the name field, with tests planting rows; about 115-135, read-only) and C5b register an app (outcome 4, outcome 7's register route, 8's register part; about 50-70, a new access-widening
 owner action), each with its own review before Defined; C5b depends on C5a. The reviewer recommends splitting now.
 
 ## 4. Epic outcomes moved and dependents
@@ -215,8 +234,8 @@ UV-signed owner action; reading needs Access only; nothing delegated to agents. 
 Screens with C5 parts: (1) Apps -- display names; (2) Links for an app -- "Friends always get the newest release."
 with no number (32363509 amends the mockup's "..., 0.3.26."), stats in each row, "may be
 incomplete" tag; (7) Menu -- "Register an app"; Register sheet as mockup; What these mean -- plus the two lines of
-outcome 5. Paused rows: "Paused · opened 9 times"; cancelled: "Cancelled · opened 4 times" (the mockup's "Cancelled
-20 Nov" needs a cancel date the journal holds as `created_at`; shown when known).
+outcome 5. Row text for every row kind is outcome 1's (it extends the mockup's rows; a cancel date comes from the
+journal entry's `created_at`).
 
 ## 7. Captures
 
@@ -230,7 +249,7 @@ Out of scope, stated: removing an app (renaming is re-registering, outcome 4).
 1. **C5-V, the version source: answered.** Ben, signed page answer 86530ee5 on item 0c24182a, option B, "Leave the
    version off (recommended)"; recorded as decision 32363509. Nothing left to ask.
 2. **Provisional picks (picks digest, not blocking):** the row wording of outcome 1 for every row kind (days
-   active added to the mockup's rows, as outcome 6 requires; "· 2 previews" when previews > 0; ended and cancelled
+   active added to the mockup's rows, as epic outcome O6 requires; "· 2 previews" when previews > 0; ended and cancelled
    rows show opens and days, not last seen); the two definitions lines of outcome 5.
 3. **The split proposal (section 3.4; drift, Ben's call):** split C5 into C5a views and C5b register now, or keep one
    card and re-split only if Start measures it past 200. Recommend: split now (the halves differ in risk).
@@ -247,8 +266,8 @@ No credential, spending, deploy or passkey step.
   `^[a-z0-9-]{1,40}$` for short names (display names follow the label rule); M1's Observed text ("Catalog version
   per app ...") is reworded to the gate's version read; 2.10's "Add app" is named "Register an app".
 - C4e part 2 and C4d (restore): C5 builds on C4e's router; its own build Start re-checks against their heads.
-- Codex review of this refinement: not yet run (Codex out of usage until about 05:24 UTC 2026-11-29); bundle at
-  docs/reviews/REVIEW-codex-C5-refine-r1-bundle.md.
+- Refinement review: done under Ben's exception (Fable r1, 3 fix-now; r2, 0 fix-now, aligned). The v4 text applies
+  r2's own suggested fixes and has had no further round. Codex was not used (out of usage at the time).
 
 ## 10. Fable r1 findings and answers (REVIEW-fable-C5-refine-r1.md)
 
@@ -268,3 +287,20 @@ No credential, spending, deploy or passkey step.
 | 12 | later | Taken now: 10-minute bound on pending registrations (outcome 4); honouring closed/generation noted for C4d |
 | 13 | later | Taken now: window ends at the UTC day of `expires_at - 1 ms` or the cancel date (outcome 1) |
 | 14 | later | Rename via re-register (finding 1 fix a); removal out of scope (section 7) |
+
+## 11. Fable r2 recheck and v4 answers (REVIEW-fable-C5-refine-r2.md: 0 fix-now, aligned)
+
+| # | Class | Answer in v4 |
+|---|---|---|
+| 7 | gap | 3.2's stale 2.4 clause removed; the review route stated once in 3.2 and section 9 |
+| 8 | drift (boundary) | C5a owns the `app_names` schema, read path and M10 for names; C5b keeps the writer |
+| A | gap | Home's counts use the registry id read; never counts a missing link |
+| B | gap | Precedence stated; missing rows keep Cancel; failed registry read -> Stats unavailable everywhere |
+| C | gap | 60 s skew allowance; a future `day` is a bad row; tests |
+| D | gap | Section 6 points at outcome 1 |
+| E | gap | `not_confirmed` row text; paused is the global pause; "O6" |
+| F | gap | `void` in the schema; uncompensated void stated and accepted (no link exists) |
+| G | gap | Read-failure hook added to the test fake |
+| H | later | Taken: `el()` attribute allow-list with a unit test |
+| I | later | Taken: "Rename <app> to <name>" when the app is already listed |
+| note | -- | Name length 1-40 on write and read |
