@@ -29,17 +29,18 @@ export const OWNER = 'owner=benculbert';
 export const ANCHOR = /^anchor=[0-9a-f]{40}$/;
 const GATE_LINES = [
   'set -euo pipefail', OWNER,
-  'test "$(jq -r .status <<<"$chain")" = ahead || fail "main is not a descendant of the anchor $anchor"',
-  'while [ "$c" != "$anchor" ]; do',
-  '  [ "$merger" = "$owner" ] || fail "$c (pull request $num) was merged by $merger, not $owner"',
-  // Every review must have the expected shape: an odd entry ({}) refuses rather than being skipped (Codex, 2026-11-29).
-  '  test "$(jq -r \'type == "array" and all(.[]; (.user.login | type) == "string" and (.state | type) == "string" and (.commit_id | type) == "string")\' <<<"$reviews")" = true || fail "pull request $num has a review of unexpected shape"',
-  // Every API container the gate reads must be the expected type (Codex on the live workflow, e0452e3, 2026-11-29).
-  "test \"$(jq -r 'type == \"object\" and (.status | type) == \"string\" and (.total_commits | type) == \"number\" and (.commits | type) == \"array\" and all(.commits[]; type == \"object\" and (.sha | type) == \"string\" and (.parents | type) == \"array\" and all(.parents[]; type == \"object\" and (.sha | type) == \"string\"))' <<<\"$chain\")\" = true || fail \"the comparison since the anchor has an unexpected shape\"",
-  "  test \"$(jq -r 'type == \"array\" and all(.[]; type == \"object\")' <<<\"$pulls\")\" = true || fail \"the pull requests of $c have an unexpected shape\"",
-  "  test \"$(jq -r 'type == \"object\" and (.merged_by | type) == \"object\" and (.user | type) == \"object\" and (.head | type) == \"object\" and (.base | type) == \"object\"' <<<\"$pr\")\" = true || fail \"pull request $num has an unexpected shape\"",
-  "    test \"$(jq -r 'type == \"object\" and (.files | type) == \"array\" and all(.files[]; type == \"object\")' <<<\"$cmp\")\" = true || fail \"the files of pull request $num have an unexpected shape\"",
-  "    test \"$(jq -r 'type == \"object\" and (.sha | type) == \"string\"' <<<\"$copy\")\" = true || fail \"the reviewed copy at $c has an unexpected shape\"",
+  // The lines that make the gate refuse, including the type and format checks on every API answer it reads
+  // (Codex on the live workflow e0452e3 and the full review of build/c3b1-workflow-2, 2026-11-29).
+  "test \"$(jq -r 'type == \"object\" and (.status | type) == \"string\" and (.total_commits | type) == \"number\" and (.commits | type) == \"array\" and all(.commits[]; type == \"object\" and (.sha | type) == \"string\" and (.sha | test(\"^[0-9a-f]{40}$\")) and (.parents | type) == \"array\" and all(.parents[]; type == \"object\" and (.sha | type) == \"string\" and (.sha | test(\"^[0-9a-f]{40}$\"))))' <<<\"$chain\")\" = true || fail \"the comparison since the anchor has an unexpected shape\"",
+  "test \"$(jq -r .status <<<\"$chain\")\" = ahead || fail \"main is not a descendant of the anchor $anchor\"",
+  "while [ \"$c\" != \"$anchor\" ]; do",
+  "  test \"$(jq -r 'type == \"array\" and all(.[]; type == \"object\" and (.number | type) == \"number\" and .number >= 1 and .number == (.number | floor) and (.merge_commit_sha == null or (.merge_commit_sha | type) == \"string\"))' <<<\"$pulls\")\" = true || fail \"the pull requests of $c have an unexpected shape\"",
+  "  test \"$(jq -r 'type == \"object\" and (.merged_by | type) == \"object\" and (.merged_by.login | type) == \"string\" and (.user | type) == \"object\" and (.user.login | type) == \"string\" and (.head | type) == \"object\" and (.head.sha | type) == \"string\" and (.head.sha | test(\"^[0-9a-f]{40}$\")) and (.base | type) == \"object\"' <<<\"$pr\")\" = true || fail \"pull request $num has an unexpected shape\"",
+  "  [ \"$merger\" = \"$owner\" ] || fail \"$c (pull request $num) was merged by $merger, not $owner\"",
+  "  test \"$(jq -r --arg o \"$owner\" '.merged_by.login == $o' <<<\"$pr\")\" = true || fail \"$c (pull request $num) was merged by $merger, not $owner\"",
+  "  test \"$(jq -r 'type == \"array\" and all(.[]; (.user.login | type) == \"string\" and (.state | type) == \"string\" and (.state | IN(\"APPROVED\", \"CHANGES_REQUESTED\", \"COMMENTED\", \"DISMISSED\", \"PENDING\")) and (.commit_id | type) == \"string\" and (.commit_id | test(\"^[0-9a-f]{40}$\")))' <<<\"$reviews\")\" = true || fail \"pull request $num has a review of unexpected shape\"",
+  "    test \"$(jq -r 'type == \"object\" and (.files | type) == \"array\" and all(.files[]; type == \"object\" and (.filename | type) == \"string\" and (.status | type) == \"string\" and (.sha | type) == \"string\" and (.sha | test(\"^[0-9a-f]{40}$\")))' <<<\"$cmp\")\" = true || fail \"the files of pull request $num have an unexpected shape\"",
+  "    test \"$(jq -r 'type == \"object\" and (.sha | type) == \"string\" and (.sha | test(\"^[0-9a-f]{40}$\"))' <<<\"$copy\")\" = true || fail \"the reviewed copy at $c has an unexpected shape\"",
 ];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keysOnly = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => allowed.includes(k));

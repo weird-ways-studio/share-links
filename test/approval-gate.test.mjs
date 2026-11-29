@@ -133,6 +133,18 @@ const REFUSALS = {
   'the pull request answered as a list': () => { const x = m3(); return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: [x.pr] } }]; },
   'the changed files answered as an object (workflow-only path)': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/compare/${m2.sha}...${x.sha}`]: { files: { a: { filename: WF, status: 'modified', sha: REVIEWED } } } } }]; },
   'the reviewed copy answered as a list (workflow-only path)': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: [{ sha: REVIEWED }] } }]; },
+  // Codex full review r1 (build/c3b1-workflow-2): validate consumed fields before shell extraction.
+  'a merge with a third, empty parent': () => { const x = m3(); return [[x, m2], { compare: { status: 'ahead', total_commits: 2,
+    commits: [{ sha: x.sha, parents: [...x.parents, ''].map((sha) => ({ sha })) }, { sha: m2.sha, parents: m2.parents.map((sha) => ({ sha })) }] } }]; },
+  'one parent holding two hashes in one string': () => { const x = m3(); return [[x, m2], { compare: { status: 'ahead', total_commits: 2,
+    commits: [{ sha: x.sha, parents: [{ sha: x.parents.join(' ') }] }, { sha: m2.sha, parents: m2.parents.map((sha) => ({ sha })) }] } }]; },
+  'an empty record among the pull requests of a commit': () => { const x = m3(); return [[{ ...x, pulls: [{}, x.pr] }, m2]]; },
+  'a pull request number given as a string': () => { const x = m3(); return [[{ ...x, pulls: [{ ...x.pr, number: '3' }] }, m2]]; },
+  'a merger login with a trailing newline': () => [[m3({ merger: `${BEN}\n` }), m2]],
+  'a workflow-only change whose file and copy ids are not hashes': () => { const x = benWorkflow(3, m2.sha, { files: [{ filename: WF, status: 'modified', sha: 'not-a-sha' }] });
+    return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { sha: 'not-a-sha' } } }]; },
+  'a review in an unknown state': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'WEIRD', commit_id: id(103) }] }), m2]],
+  'a review whose commit id is not a hash': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED', commit_id: 'x' }] }), m2]],
   'a review with no commit id': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED' }] }), m2]],
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
