@@ -1,0 +1,12 @@
+<!-- Build recheck r2 of card C4e part 1 (2ebca6c2), 2026-11-29, by Anthropic Fable (a fresh agent with separate context, given only docs/reviews/C4e-build-r2-bundle.md and read-only access to build/c4e @37ad998), under Ben's one-action exception (rules.7.7) to instruction.cross-model-review-security-architecture ("A same-family review never counts as the other-family review"): Ben, chat 2026-11-29, relayed by the coordinator: "Just use anthropic models for the review. Different level models with separate context." fix-now: 1 (r1: 5), fixed in the next commit. -->
+
+Summary of the reviewer's report (full text delivered to the builder; key lines verbatim):
+
+- F1 resolved by reading; F2 resolved for the cases r1 named but introduced N1; F3 resolved (server side checked: every 403 from /api/act precedes apply); F4 resolved for the handler logic; F5 resolved against outcome 8's wording.
+- **N1 (fix-now)**: "A failed page load tells Ben 'Un-pause saved, not confirmed yet'" -- src/dash-client.mjs:47-50, line 49 not chained to the r.ok check; reachable offline, on an expired Access sign-in, a 503, or a throwing overview. "Fix: make line 49 `else if (!r.pause_confirmed)` (or guard with `r.ok`), and add one test that loads home with the overview failing and asserts no pause banner."
+- Later: L-a Back/Forward evidence Chromium only, bfcache simulated (iPhone walkthrough at go-live); L-b .sub/.center/.big lack overflow-wrap; L-c several result states never rendered (cancel and pause refused/unknown, sign-in text); L-d rows show plain "Ends" while an un-pause is pending; L-e the test imports esbuild without declaring it (resolves through wrangler's copy; declaring it is a package.json change for its own reviewed card); L-f indentation slip at :30.
+- Drift: D1 definitions page unchanged (Ben's cut-or-keep); D2 size grew a little (210 lines in dash-client, long lines).
+- Refinement gap G4: the card does not say what home shows when the overview load fails.
+- "Does the evidence show C4e part 1's outcomes are met: no ... It is a one-line fix plus one test." fix-now count: 1
+
+Builder's answers: N1 fixed (both pause banners require r.ok); WebKit test loads home with the overview aborted and with an Access 403 and asserts the page says nothing about pause or passkeys; planted on a throwaway copy, reverting the fix fails the test. L-b fixed (overflow-wrap on .sub and .big); L-f fixed. L-a, L-c, L-d, L-e left as later; G4 noted for part 2's refinement.

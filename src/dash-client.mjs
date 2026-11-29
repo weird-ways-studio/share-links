@@ -27,7 +27,7 @@ export function client() {
     try {
       const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
       const j = await r.json().catch(() => ({ ok: false, why: r.status === 403 ? 'signin' : 'unavailable' })); // 403 text: Access ended
-    return { status: r.status, ...j };
+      return { status: r.status, ...j };
     } catch { return { status: 0, ok: false, why: 'offline' }; }
   }
   const failText = (why) => ({ offline: 'No connection. Try again.', signin: 'Your sign-in has ended. Reload the page to sign in again.' })[why]
@@ -46,8 +46,8 @@ export function client() {
     const out = [top(null, lnk('Menu', () => menu(true))), el('h1', {}, 'Apps')];
     if (!r.ok) out.push(fail(r.why));
     else if (r.passkeys.count === 0) out.push(el('div', { cls: 'banner' }, 'No passkey yet. Every change needs one.', btn('full', 'Add your passkey', () => enroll('add'))));
-    if (!r.pause_confirmed) out.push(el('div', { cls: 'banner' }, `${r.paused ? 'Pause' : 'Un-pause'} saved, not confirmed yet. It retries each time you open this page.`));
-    else if (r.paused) out.push(el('div', { cls: 'banner' }, 'Everything is paused. Friends see "not available".', btn('full quiet', 'Un-pause', pause)));
+    if (r.ok && !r.pause_confirmed) out.push(el('div', { cls: 'banner' }, `${r.paused ? 'Pause' : 'Un-pause'} saved, not confirmed yet. It retries each time you open this page.`));
+    else if (r.ok && r.paused) out.push(el('div', { cls: 'banner' }, 'Everything is paused. Friends see "not available".', btn('full quiet', 'Un-pause', pause)));
     out.push(el('p', { cls: 'sub' }, 'Tap an app to see its links.'));
     for (const a of r.apps || []) out.push(el('div', { cls: 'app' },
       el('div', { cls: 'nm', on: () => links(a.app) }, el('b', {}, a.app), el('small', {}, a.active ? `${a.active} active link${a.active > 1 ? 's' : ''}` : 'No links yet')),

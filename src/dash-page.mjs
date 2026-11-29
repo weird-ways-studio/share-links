@@ -24,7 +24,7 @@ section{display:none}section.on{display:block}
 .top{display:flex;justify-content:space-between;align-items:center;min-height:48px;margin-top:4px}
 .top a,.link{color:var(--acc);font-weight:600;cursor:pointer;text-decoration:none;font-size:16px;padding:10px 0;min-height:44px;display:inline-flex;align-items:center}
 h1{overflow-wrap:anywhere;font-size:30px;line-height:1.1;margin:10px 0 6px;letter-spacing:-.02em;font-weight:700}
-.sub{color:var(--mute);font-size:15px;margin:0 0 14px}
+.sub{overflow-wrap:anywhere;color:var(--mute);font-size:15px;margin:0 0 14px}
 .app{display:flex;align-items:center;gap:12px;min-height:76px;border-top:1px solid var(--line)}
 .app:first-of-type{border-top:0}
 .app .nm{flex:1;min-width:0;overflow-wrap:anywhere;cursor:pointer}.app b{display:block;font-size:19px}
@@ -49,7 +49,7 @@ input{width:100%;font-size:17px;font-family:inherit;min-height:52px;padding:0 14
 .code{font:600 16px/1.5 ui-monospace,Menlo,monospace;background:var(--soft);border-radius:14px;padding:16px;word-break:break-all;margin:16px 0 0}
 .center{text-align:center;padding-top:56px}
 .ico{width:76px;height:76px;border-radius:24px;background:var(--soft);display:grid;place-items:center;margin:0 auto 18px;font-size:34px}
-.big{font-size:22px;font-weight:700;margin:0 0 8px}
+.big{overflow-wrap:anywhere;font-size:22px;font-weight:700;margin:0 0 8px}
 details{border-top:1px solid var(--line);margin-top:8px}
 summary{min-height:52px;display:flex;align-items:center;color:var(--mute);font-size:15px;cursor:pointer}
 dt{font-weight:600;margin-top:14px}dd{margin:2px 0 0;color:var(--mute);font-size:15px}

@@ -269,6 +269,17 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
     j.run('cancel', '6'.repeat(64), 'beat-em', 1, 'applied');
     const { browser, page, errors, shot } = await open(pw, 'webkit', scheme, s);
     try {
+      // A failed load shows only the error: no pause or passkey claim (Fable r2 N1).
+      for (const fault of [(route) => route.abort(), (route) => route.fulfill({ status: 403, contentType: 'text/plain', body: 'Sign in' })]) {
+        await page.route('**/api/overview', fault);
+        await page.reload();
+        await page.locator('.err').waitFor();
+        const t = await text(page);
+        assert.ok(!/pause|Pause|passkey/.test(t), `failed load claims nothing: ${t}`);
+        await page.unroute('**/api/overview');
+      }
+      await shot('home-load-failed');
+      await page.reload();
       await see(page, 'Tap an app'); await shot('home');
       assert.ok((await text(page)).includes('4 active links'));
       assert.equal(await page.locator('#main b').filter({ hasText: 'x<b>y</b>' }).count(), 1, 'a hostile app name is text');
@@ -324,7 +335,9 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
       await page.locator('#main').getByText('Menu', { exact: true }).click();
       await page.getByText('What do these mean?').click();
       await see(page, 'counted in UTC'); await shot('definitions');
-      assert.deepEqual(errors, []);
+      // The browser logs the deliberate failed loads itself: one aborted, one 403.
+      assert.equal(errors.filter((e) => !/Failed to load resource/.test(e)).length, 0, errors.join('\n'));
+      assert.ok(errors.length <= 2);
     } finally { await browser.close(); s.srv.close(); }
   }
 });
