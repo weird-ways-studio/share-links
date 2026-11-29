@@ -343,8 +343,16 @@ every C4 outcome (each outcome lands in exactly one card) and C5 depending on th
 - **C4c -- link actions**: outcomes 4 (server), 5, 9, 7 (its rows).
 - **C4d -- restore**: outcome 6 and its screen, 7 (its rows).
 - **C4e -- the pages and final integration**: outcomes 4 (page), 8, 10.
-No scope moves to C5. Each new card gets its own refinement (drawn from this file), its own Codex review before
-Defined and before merge, and a launch by Ben. A part measured over 200 at its own refinement is re-split then.
+No scope moves to C5. A part measured over 200 at its own refinement is re-split then.
+
+**Applied 2026-11-28** by Ben's "Yes" in chat (relayed by the coordinator), answering: "split C4 into five cards
+launched in order (C4a "is it Ben?" built; C4b passkeys; C4c link actions; C4d restore; C4e mockup screens plus final
+integration), and allow one narrowed Codex r5 on the C4 refinement's two r4 findings." Cards: C4a 8c381156 (C4's
+id, history and exception), C4b 314b39a3, C4c 86cced8f, C4d d031bf78, C4e 2ebca6c2, each depending on the one
+before; C5 eb3fb448 depends on C4e. Each card records the outcome numbers it owns; every outcome of section 2 is on
+exactly one card. Ben's rules.7.7 exception (build before the refinement review aligns; the other-family review
+before each merge ask still required) covers all five. The plan file is not re-versioned (a new version would end
+the plan's launch delegation); the lost-phone route of 3.4 and the restore protocol of 3.1 live on the cards' Fit.
 
 ## 4. Epic outcomes moved and dependents
 
@@ -409,7 +417,11 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
 
 ## 9. Pending (none of these is settled by this refinement)
 
-- **Renew vs the approved outcomes.** Outcome 4 (573c1758, Ben's words): "Control: revoke or renew any link in one
+- **Renew: RESOLVED 2026-11-28, dropped.** Ben approved mockup v2 after being told "no Renew button: when a link
+  runs out, you make a new one" (decision 5713a8d9); the coordinator recorded the drop and Ben did not object. On
+  the cards, epic outcome 4 reads "cancel any link in one tap" and M4's renew part does not apply; no renew route or
+  button is built. The original question, kept for the record:
+- **Renew vs the approved outcomes (superseded).** Outcome 4 (573c1758, Ben's words): "Control: revoke or renew any link in one
   tap". The v2 mockup Ben approved has no Renew. Approving a mockup is a taste decision and does not by itself say
   outcome 4 changes, so the conflict goes to Ben (instruction.project-directives-read-first), with both branches
   complete: **keep** -- C4c builds the extend-only renew route of 3.1 with outcome 5's renew cases, and C4e adds a
@@ -418,7 +430,7 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
   any link in one tap", removes renewal from M4 and from plan 2.2.4, and states that an expiring friend gets a new
   link. Recommendation: drop (Ben chose the simpler design; a new link is one sheet and one Face ID). C4c cannot be
   Defined until he answers; C4a, C4b and C4d do not depend on it.
-- The plan change, for Ben with the split: C4 replaced by C4a-C4e in order; the dashboard's real config stays in C7 (C4 carries only the pin change);
+- The plan change (superseded 2026-11-28: no plan version bump; the content lives on the cards' Fit), for Ben with the split: C4 replaced by C4a-C4e in order; the dashboard's real config stays in C7 (C4 carries only the pin change);
   plan 2.6 gains the lost-phone route of 3.4; plan 2.6's restore steps gain the durable protocol of 3.1.
 - C3b-1 (open, card in sprint): Access attached and probed; release and discovery keys shown unable to write a
   Worker secret or script. C4a and C4b cannot be Defined before this result (D9).
