@@ -199,12 +199,14 @@ test('Stage C rows for owner actions: negatives refused, positive accepted (outc
   assert.equal((await t.call('/api/challenge', { kind: 'noop', fields: { note: 'hi' } })).status, 400, 'no passkey on file');
 });
 
-test('responses carry the dashboard headers; GET pages are not part of C4a', async () => {
+test('responses carry the dashboard headers; only the three page paths answer GET (card C4e)', async () => {
   const t = await setup();
   const r = await t.call('/api/challenge', { kind: 'noop', fields: { note: 'x' } });
   assert.match(r.headers.get('content-security-policy'), /default-src 'none'; script-src 'self'/);
   assert.equal(r.headers.get('x-robots-tag'), 'noindex');
-  assert.equal((await t.call('/', null, { method: 'GET' })).status, 404);
+  assert.equal((await t.call('/nope', null, { method: 'GET' })).status, 404);
+  assert.equal((await t.call('/', null, { method: 'GET' })).status, 200);
+  assert.equal((await t.call('/', null, { method: 'GET', jwt: null })).status, 403, 'pages need Access too');
 });
 
 test('the gate bundle imports neither dashboard dependency (outcome 11)', () => {

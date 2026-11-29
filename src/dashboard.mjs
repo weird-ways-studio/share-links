@@ -5,11 +5,12 @@
 //   ACCESS_TEAM_DOMAIN  ACCESS_AUD  OWNER_EMAIL  DASHBOARD_ORIGIN (relying-party id and expected origin)
 //   ENROLL_CODE (secret, set only by Ben in the Cloudflare dashboard; card C4b)
 //   GATE_ORIGIN (the gate's https origin, used only to write a new link out in full; card C4c)
-// Owner actions: C4c's link actions (make, cancel, pause, un-pause). C4b adds enrollment. Pages are C4e.
+// Owner actions: C4c's link actions (make, cancel, pause, un-pause). C4b adds enrollment. C4e serves the pages.
 import { accessOf } from './dash-access.mjs';
 import { createActionChallenge, authorizeAction } from './dash-passkeys.mjs';
 import { startEnrollment, registrationChallenge, completeEnrollment } from './dash-enroll.mjs';
 import { LINK_ACTIONS, overview } from './dash-links.mjs';
+import { PAGE_HTML, PAGE_JS, PAGE_CSS } from './dash-page.mjs';
 
 export const ACTIONS = LINK_ACTIONS;
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; " +
@@ -35,6 +36,10 @@ export function createDashboard({ actions = ACTIONS, keys, now = () => Date.now(
     const who = await accessOf(request, env, keys);
     if (!who.ok) return text(403, 'Sign in to use this page.');
     const { pathname } = new URL(request.url);
+    if (request.method === 'GET') { // the pages (card C4e), behind the same Access check
+      const page = { '/': [PAGE_HTML, 'text/html'], '/app.js': [PAGE_JS, 'text/javascript'], '/app.css': [PAGE_CSS, 'text/css'] }[pathname];
+      return page ? new Response(page[0], { headers: { ...HEADERS, 'content-type': `${page[1]}; charset=utf-8` } }) : text(404, 'Not found.');
+    }
     if (request.method !== 'POST') return text(404, 'Not found.');
     if (request.headers.get('origin') !== rp.origin) return text(403, 'Refused.');
     let body;

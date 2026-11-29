@@ -5,7 +5,7 @@
 //   only if 'shown' won. A 'minting' row older than 10 minutes is voided and its link cancelled on the next load.
 // - cancel and pause: journal entry first ('pending'), then the registry, then 'applied'; every load re-applies
 //   pending entries. Cancels are tombstoned; pauses carry their sequence so a stale one changes nothing.
-// Renew is not offered (decision 5713a8d9: when a link runs out, Ben makes a new one).
+// Renew is not offered (decisions 5713a8d9 and 737e70f6: when a link runs out, Ben makes a new one).
 // Design: docs/reviews/C4-refine-design.md 3.1.
 import { mintToken, hashToken } from './token.mjs';
 
@@ -114,7 +114,8 @@ export async function overview(env, app, now) {
     AND j.token_hash = l.token_hash ORDER BY j.seq DESC LIMIT 1) AS cancel FROM labels l WHERE l.state = 'shown' ORDER BY l.id DESC`).all()).results
     .map((l) => ({ id: l.id, app: l.app, label: l.label, expires_at: l.expires_at,
       state: l.cancel === 'applied' ? 'cancelled' : l.cancel === 'pending' ? 'not_confirmed' : l.expires_at <= now ? 'ended' : 'active' }));
-  return { ok: true, paused: pause?.value === 1, pause_confirmed: !pause || pause.state === 'applied',
+  const pk = await db.prepare('SELECT count(*) AS count, max(created_at) AS last FROM passkeys').first();
+  return { ok: true, paused: pause?.value === 1, passkeys: { count: pk.count, last: pk.last }, pause_confirmed: !pause || pause.state === 'applied',
     apps: apps.map((a) => ({ app: a, active: rows.filter((l) => l.app === a && l.state === 'active').length })),
     links: typeof app === 'string' ? rows.filter((l) => l.app === app) : [] };
 }
