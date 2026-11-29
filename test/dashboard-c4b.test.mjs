@@ -126,6 +126,11 @@ test('the code, the session, the request and the challenge each bind the ceremon
   t.db.db.prepare('UPDATE enroll_requests SET challenge_expires = ? WHERE id = ?').run(Date.now() - 1, third.id);
   assert.equal((await t.complete(third, await t.reg(await softPasskey(), ch4))).status, 403, 'expired challenge');
   assert.equal((await t.call('/api/enroll/start', { mode: 'other' })).status, 400, 'unknown mode');
+  const fourth = await t.start('add');
+  t.env.ENROLL_CODE = fourth.code;
+  const opts = (await t.challenge(fourth)).body.options;
+  assert.deepEqual(opts.pubKeyCredParams.map((p) => p.alg), [-7, -257]);
+  assert.equal(opts.authenticatorSelection.userVerification, 'required');
   assert.equal(t.count('passkeys'), 1);
 });
 
@@ -189,13 +194,16 @@ test('faults: a failed completion leaves nothing; a lost reply after commit repo
     assert.equal(t.db.db.prepare('SELECT cred_rev FROM meta').get().cred_rev, 0);
     assert.equal(t.db.db.prepare('SELECT state FROM enroll_requests WHERE id = ?').get(req.id).state, 'waiting');
   }
-  const t = await setup();
-  const req = await t.start('add');
-  t.env.ENROLL_CODE = req.code;
-  const ch = await t.challenge(req);
-  t.db.loseAck = true;
-  assert.equal((await t.complete(req, await t.reg(await softPasskey(), ch))).status, 200, 'committed: read-back says so');
-  assert.equal(t.count('passkeys'), 1);
+  for (const mode of ['add', 'recover']) {
+    const t = await setup();
+    await t.enroll('add', await softPasskey());
+    const req = await t.start(mode);
+    t.env.ENROLL_CODE = req.code;
+    const ch = await t.challenge(req);
+    t.db.loseAck = true;
+    assert.equal((await t.complete(req, await t.reg(await softPasskey(), ch))).status, 200, `${mode}: read-back says so`);
+    assert.equal(t.count('passkeys'), mode === 'add' ? 2 : 1);
+  }
 });
 
 test('Stage C rows for enrollment routes: negatives refused, positives accepted (outcome 7)', async () => {

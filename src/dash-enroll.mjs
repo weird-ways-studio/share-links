@@ -8,6 +8,7 @@ import { verifyRegistrationResponse } from '@simplewebauthn/server';
 
 export const REQUEST_MS = 30 * 60_000;
 export const REG_CHALLENGE_MS = 120_000;
+export const ALGORITHMS = [-7, -257]; // ES256, RS256: offered at registration and the only ones accepted
 const NOW = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -48,7 +49,7 @@ export async function registrationChallenge(db, { session, requestId, enrollCode
   const keys = req.mode === 'add' ? (await db.prepare('SELECT id FROM passkeys').all()).results : [];
   return { ok: true, options: { challenge, rp: { id: rp.id, name: 'Share links' },
     user: { id: b64url(new TextEncoder().encode('owner')), name: 'owner', displayName: 'Share links owner' },
-    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], timeout: REG_CHALLENGE_MS,
+    pubKeyCredParams: ALGORITHMS.map((alg) => ({ type: 'public-key', alg })), timeout: REG_CHALLENGE_MS,
     attestation: 'none', authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
     excludeCredentials: keys.map((k) => ({ id: k.id, type: 'public-key' })) } };
 }
@@ -60,7 +61,7 @@ export async function completeEnrollment(db, { session, requestId, response, rp 
   let info;
   try {
     const v = await verifyRegistrationResponse({ response, expectedChallenge: req.challenge, expectedOrigin: rp.origin,
-      expectedRPID: rp.id, requireUserVerification: true });
+      expectedRPID: rp.id, requireUserVerification: true, supportedAlgorithmIDs: ALGORITHMS });
     if (!v.verified || !v.registrationInfo.userVerified) return { ok: false, why: 'bad_registration' };
     info = v.registrationInfo.credential;
   } catch { return { ok: false, why: 'bad_registration' }; }
