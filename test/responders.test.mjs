@@ -222,3 +222,17 @@ test('INV: held only with one mapped item, no stored or helper credential, and a
   const r = await inv({ mapItems: [], exists: () => true, read: () => 'oauth_token: x' });
   assert.ok(r.findings.length >= 3 && r.findings.every((s) => !s.includes('oauth_token') && !s.includes('/h')), r.findings.join('; ')); // presence only
 });
+
+test('m7-run: refuses an output folder inside the repository, a missing key, and a bad stage, before any request', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = new URL('../', import.meta.url).pathname, d = mkdtempSync(`${tmpdir()}/m7-`), conf = `${d}/c.json`;
+  writeFileSync(conf, JSON.stringify({ github: cfg, cloudflare: {} }));
+  const run = (args, env = {}) => spawnSync('node', [`${root}scripts/m7-run.mjs`, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+  assert.equal(run(['--stage', 'C', '--config', conf, '--out', d]).status, 2);
+  const inside = run(['--stage', 'A', '--config', conf, '--out', `${root}test`], { GH_TOKEN: TOKEN });
+  assert.equal(inside.status, 2); assert.match(inside.stderr, /outside the repository/);
+  assert.match(run(['--stage', 'A', '--config', conf, '--out', `${d}/o`]).stderr, /GH_TOKEN is not set/);
+  assert.match(run(['--stage', 'B', '--config', conf, '--out', `${d}/o`]).stderr, /CF_RELEASE_TOKEN/);
+});
