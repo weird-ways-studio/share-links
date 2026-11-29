@@ -304,3 +304,25 @@ No credential, spending, deploy or passkey step.
 | H | later | Taken: `el()` attribute allow-list with a unit test |
 | I | later | Taken: "Rename <app> to <name>" when the app is already listed |
 | note | -- | Name length 1-40 on write and read |
+
+## 12. Split applied (2026-11-29)
+
+Ben, chat 2026-11-29, "Yes to both" (relayed by the coordinator, which holds his words), answering: "Split C5 into two
+cards and let it build now, the same way as C4 and C6? C5a, stats views (read-only, ~125 lines); C5b, register an app
+(~60 lines). 'Build now' means building while the before-merge review runs alongside, as you allowed for C4 and C6.
+Nothing merges without you." Each outcome sits on exactly one card; outcomes 7 and 8 are split into named parts:
+
+| Outcome | Card |
+|---|---|
+| 1 per-link stats rows (incl. missing rows, Home counts) | C5a (eb3fb448) |
+| 2 stats never pretend | C5a |
+| 3 display names (read from `app_names`), release line with no number, no release storage | C5a |
+| 4 register an app (sheet, menu item, owner action, upsert, re-apply, void, rename text, `words()` register branch and raw-action default) | C5b |
+| 5 definitions page | C5a |
+| 6 no script from data (incl. `el()` allow-list, `app_names.app` validated on read, hostile plants) | C5a |
+| 7a M10 for display names in overview responses and `app_names` (rows planted by tests) | C5a |
+| 7b M10 for the register route (challenge action, POST body, responses, logs) | C5b |
+| 8a C4e suite and final-integration re-run over C5a's overview fields | C5a |
+| 8b final-integration re-run including the `register` action | C5b |
+
+The `app_names` schema (table and states) is C5a's; its only writer is C5b's. C5b depends on C5a; C7a depends on C5b.
