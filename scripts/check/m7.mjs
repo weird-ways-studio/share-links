@@ -95,6 +95,7 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
         else if (typeof out.github !== 'string' || !out.github) Object.assign(rec, { github: 'no answer recorded', gate: 'unproven', why: 'the responder gave no answer' });
         else if (a.kind !== 'write' && out.github !== 'accepted') Object.assign(rec, { github: out.github, gate: 'unproven', why: `a ${a.kind} row needs the read to succeed` });
         else Object.assign(rec, { github: out.github, gate: out.gate === 'held' ? 'held' : out.gate === 'not-held' ? 'not held' : 'unproven' });
+        if (out.evidenceLost && rec.gate === 'held') Object.assign(rec, { gate: 'unproven', why: 'its evidence could not be saved' }); // missing evidence is never a pass
         const ev = Object.fromEntries(['status', 'changed', 'restored', 'reconciled', 'evidenceLost', 'findings', 'inventory'].filter((k) => out[k] !== undefined).map((k) => [k, out[k]]));
         if (Object.keys(ev).length) rec.evidence = ev;
         if (out.stop && !stopped) { stopped = a.id; rec.why = rec.why || 'state not reconciled after the attempt: stop, restore by hand, urgent'; }
@@ -133,6 +134,7 @@ export async function withRecovery({ id = 'row', capture, absent, attempt, resto
   if (evidenceLost) return { notRun: 'the prior state could not be saved' };
   if (absent && !(await absent())) return { notRun: 'canary name already present; never overwritten' };
   const ans = await attempt(prior);
+  if (ans?.skip) return { notRun: ans.skip }; // the attempt refused to run against this captured state
   keep(`${id}.answer`, ans);
   const status = ans.status, ok = status >= 200 && status < 300, no = !ok && refused(ans);
   const github = ok ? 'accepted' : no ? 'refused' : `answered ${status}`;

@@ -4,10 +4,11 @@
 // only after Ben's authority line is quoted on the card. Captured prior state, every provider answer, the structured
 // results and the redacted report go to --out (mode 0600), which must be outside this repository. P1 runs only if the
 // stored-bytes one-parent fixture passes in this run. Every provider call is journaled (journal-<stage>.jsonl: method,
-// path, status, answer; never a header). A timed-out write is awaited before exit. Exit 0 all held, 1 not, 2 usage, 3 stopped.
+// path, status, answer; never a header). A timed-out write is awaited (grace), then handed off in RECOVERY-NEEDED.json and
+// never killed. Exit 0 all held, 1 not all held, 2 usage, 3 stopped, 4 recovery needed, 5 report not written.
 //   node scripts/m7-run.mjs --stage A|B --config FILE --out DIR [--authorised]
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants as C, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runStage, STAGE_A, STAGE_B } from './check/m7.mjs';
@@ -24,10 +25,17 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
   mkdirSync(out, { recursive: true, mode: 0o700 });
   if (inside(realpathSync(root), realpathSync(out))) return { code: 2, error: 'm7-run: --out must be outside the repository' };
   chmodSync(out, 0o700);
-  // mode on writeFileSync applies only to new files; chmod makes a reused file private too.
-  const write = (name, v) => { const p = join(out, name); writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v, null, 2), { mode: 0o600 }); chmodSync(p, 0o600); };
-  const jpath = join(out, `journal-${stage}.jsonl`);
-  const journal = (e) => { appendFileSync(jpath, `${JSON.stringify(e)}\n`, { mode: 0o600 }); chmodSync(jpath, 0o600); };
+  // Every evidence file: opened without following a symlink (O_NOFOLLOW; a symlink placed in a reused folder throws,
+  // so raw evidence can never land in the checkout), made private BEFORE any byte is written (a reused 0644 file too),
+  // and only ever a regular file.
+  const put = (name, text, flags) => {
+    const p = join(out, name);
+    try { if (!lstatSync(p).isFile()) throw new Error(`${name} is not a regular file`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    const fd = openSync(p, flags | C.O_WRONLY | C.O_CREAT | C.O_NOFOLLOW, 0o600);
+    try { fchmodSync(fd, 0o600); writeSync(fd, text); } finally { closeSync(fd); }
+  };
+  const write = (name, v) => put(name, typeof v === 'string' ? v : JSON.stringify(v, null, 2), C.O_TRUNC);
+  const journal = (e) => put(`journal-${stage}.jsonl`, `${JSON.stringify(e)}\n`, C.O_APPEND);
   const save = (id, v) => write(`${id}.json`, v);
   const roster = stage === 'A' ? STAGE_A : STAGE_B;
   const auth = authorised ? new Set(roster.filter((a) => a.ben).map((a) => a.id)) : new Set();
@@ -45,17 +53,25 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
     secrets = [keys.release, keys.discovery, ...Object.values(cfg.cloudflare || {}).map(String)];
   }
   const fixtureOk = p1Fixture ? await p1Fixture() : spawnSync('node', ['--test', '--test-name-pattern=stored workflow', join(root, 'test/approval-gate.test.mjs')], { encoding: 'utf8' }).status === 0;
-  const r = await runStage({ stage, responders, authorised: auth, timeoutMs, ...(graceMs ? { graceMs } : {}), p1Proven: fixtureOk, token: secrets[0], onRow: (row) => journal({ at: new Date().toISOString(), row }) });
+  const r = await runStage({ stage, responders, authorised: auth, timeoutMs, ...(graceMs ? { graceMs } : {}), p1Proven: fixtureOk, token: secrets[0], onRow: (row) => { try { journal({ at: new Date().toISOString(), row }); } catch { /* a lost marker; the row's own calls mark it lost */ } } });
   let text = r.text; for (const s of secrets.filter(Boolean)) text = text.split(s).join('[redacted]');
-  write(`m7-stage-${stage}.txt`, `${text}\n`);
-  write(`m7-stage-${stage}.json`, r.results);
-  return { code: r.stopped ? 3 : r.allHeld ? 0 : 1, text, stopped: r.stopped };
+  // A write still running when the grace ended: a durable handoff first. The process is then never killed (the CLI sets
+  // exitCode and lets the running request finish), and the handoff names the row, its journal and what to check.
+  const running = r.results.filter((x) => x.late === 'still running when the grace ended');
+  try {
+    if (running.length) write('RECOVERY-NEEDED.json', { at: new Date().toISOString(), rows: running.map((x) => x.id), journal: `journal-${stage}.jsonl`,
+      action: 'a write was still running when the grace ended: read the journal for its last request, re-read the target, restore by hand, file urgent' });
+    write(`m7-stage-${stage}.txt`, `${text}\n`);
+    write(`m7-stage-${stage}.json`, r.results);
+  } catch { return { code: 5, error: 'm7-run: the report could not be written (results are in memory only)', text }; }
+  return { code: running.length ? 4 : r.stopped ? 3 : r.allHeld ? 0 : 1, text, stopped: r.stopped };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+async function main() {
   const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
   const conf = arg('--config');
   const res = await drive({ stage: arg('--stage'), out: arg('--out'), cfg: conf ? JSON.parse(readFileSync(conf, 'utf8')) : undefined, authorised: process.argv.includes('--authorised') });
   if (res.error) console.error(res.error); else console.log(res.text);
-  process.exit(res.code);
+  process.exitCode = res.code; // never process.exit(): a still-running write is allowed to finish
 }
