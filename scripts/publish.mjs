@@ -40,11 +40,9 @@ try {
     const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), now = () => Date.now();
     const lk = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 }); return lock(f, spawn); };
     const w = createWriter({ state, kv: kvApi({ token, account: cfg.account, namespace: cfg.namespace }), reserve: writeLedger({ state, lock: lk, now, sleep }), lock: lk, now, sleep });
-    let r = cmd === 'publish' ? await w.reconcile(app) : null; // an interrupted transaction first, before any source is read
-    if (!r || r.result === 'completed') {
-      r = await (cmd === 'init' ? w.init(app) : cmd === 'reconcile' ? w.reconcile(app)
-        : cmd === 'publish' ? w.publish(freeze({ app, version, repo: a.repo, outDir: a.outDir, state })) : w.rollback(app));
-    }
+    // publish freezes first; if the source cannot be frozen, `reconcile <app>` still finishes an interrupted transaction
+    const r = await (cmd === 'init' ? w.init(app) : cmd === 'reconcile' ? w.reconcile(app)
+      : cmd === 'publish' ? w.publish(freeze({ app, version, repo: a.repo, outDir: a.outDir, state })) : w.rollback(app));
     console.log(red(`${r.result.toUpperCase()} ${app}${r.version ? ` ${r.version}` : ''}${r.reason ? `: ${r.reason}` : ''}`));
     process.exit(r.result === 'completed' ? 0 : r.result === 'refused' ? 2 : 3);
   }

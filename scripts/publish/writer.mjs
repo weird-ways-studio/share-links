@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { canonicalManifest, readLedger, Refused } from './freeze.mjs';
+import { badPath } from './eligible.mjs';
 
 export const PER_RUN = 200, DEADLINE = 60_000, KEEP = 3;
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -13,8 +14,9 @@ const same = (a, b) => (a === null || b === null ? a === b : Buffer.from(a).equa
 const pointerBytes = (current, previous, seq) => JSON.stringify({ current, previous, seq });
 const manifestOf = (s) => canonicalManifest(s.version, s.created, s.files);
 const isInt = (n) => Number.isSafeInteger(n) && n >= 0, isStr = (x) => typeof x === 'string' && x.length > 0;
-const validSnap = (s) => s && isStr(s.version) && isStr(s.commit) && isInt(s.created) && s.files && typeof s.files === 'object'
-  && Object.values(s.files).every((f) => /^[0-9a-f]{64}$/.test(f?.sha256) && isInt(f?.size));
+const validSnap = (s) => s && isStr(s.version) && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s.commit) && isInt(s.created)
+  && s.files && typeof s.files === 'object' && Object.keys(s.files).length > 0 // an array's keys fail badPath below
+  && Object.entries(s.files).every(([p, f]) => !badPath(p) && /^[0-9a-f]{64}$/.test(f?.sha256) && isInt(f?.size));
 function validState(t) { // a trusted state: its pointer bytes agree with its two snapshots
   if (!t || !isStr(t.pointer) || !validSnap(t.current) || !(t.previous === null || validSnap(t.previous))) return false;
   try { const p = JSON.parse(t.pointer); return t.pointer === pointerBytes(t.current.version, t.previous?.version ?? null, p.seq) && isInt(p.seq) && p.seq > 0; } catch { return false; }
@@ -67,7 +69,8 @@ export function createWriter({ state, kv, reserve, lock, now, sleep }) {
       if (await readBack(key, want, [rec.prior?.pointer].filter(Boolean))) return null;
       throw new Refused(want ? 'the stored pointer is absent or not the committed one: store reset (C6b --republish) or another writer (urgent)' : 'pointer still visible for a new app');
     }
-    const v = await kv.get(key);
+    let v;
+    try { v = await kv.get(key); } catch (e) { return { result: 'pointer-uncertain', reason: e.message }; }
     if (same(v, p.state.pointer)) return finish(rec);
     if (!same(v, p.preimage)) throw new Refused(v === null ? 'the stored pointer is absent: store reset (C6b --republish)' : 'another writer changed the pointer (urgent)');
     try {

@@ -22,10 +22,11 @@ export function writeLedger({ state, lock, now, sleep }) {
       if (l.count + 1 > DAILY) throw new BudgetError(`the daily write budget (${DAILY}) is used up for ${day} UTC`);
       const at = (l.last[key] ?? -Infinity) + SPACING;
       if (at > t) await sleep(at - t);
+      const put = () => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(l)); fs.renameSync(`${file}.tmp`, file); };
       l.count += 1; l.last[key] = now();
       for (const [k, v] of Object.entries(l.last)) if (v < now() - 86_400_000) delete l.last[k];
-      fs.writeFileSync(`${file}.tmp`, JSON.stringify(l)); fs.renameSync(`${file}.tmp`, file); // counted before sending
-      return await send();
+      put(); // counted before sending
+      try { return await send(); } finally { l.last[key] = now(); put(); } // spacing runs from the end of the request
     } finally { await release(); }
   };
 }

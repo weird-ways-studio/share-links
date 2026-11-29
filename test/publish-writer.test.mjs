@@ -47,8 +47,9 @@ function release(version, files, app = 'hello') {
   const created = 1_700_000_000_000 + Number(version) * 1000;
   const manifest = canonicalManifest(version, created, digests);
   fs.mkdirSync(path.join(state, 'versions'), { recursive: true });
-  fs.appendFileSync(path.join(state, 'versions', `${app}.jsonl`), `${JSON.stringify({ version, commit: `c${version}`, tree: `t${version}`, manifest_sha256: sha(manifest) })}\n`);
-  return { app, version, commit: `c${version}`, created, files: digests, manifest, dir };
+  const commit = sha(`commit ${version}`).slice(0, 40);
+  fs.appendFileSync(path.join(state, 'versions', `${app}.jsonl`), `${JSON.stringify({ version, commit, tree: `t${version}`, manifest_sha256: sha(manifest) })}\n`);
+  return { app, version, commit, created, files: digests, manifest, dir };
 }
 const files = (v) => ({ 'index.html': `<script src="a.js"></script>${v}`, 'a.js': `v${v}`, 'img/x.png': 'PNG' });
 
@@ -72,7 +73,7 @@ test('publish writes blobs, then the manifest, then the pointer; the record hold
   assert.equal(kv.m.get('app/hello/v/1').toString(), r1.manifest);
   const r = rec();
   assert.equal(r.pending, null); assert.equal(r.prior, null);
-  assert.deepEqual(r.committed.current, { version: '1', files: r1.files, commit: 'c1', created: r1.created });
+  assert.deepEqual(r.committed.current, { version: '1', files: r1.files, commit: r1.commit, created: r1.created });
   const r2 = release('2', { ...files(2), 'img/x.png': 'PNG' }); // shares a blob with 1
   kv.puts = [];
   assert.deepEqual(await w.publish(r2), { result: 'completed', version: '2', seq: 2 });
@@ -275,12 +276,25 @@ test('the write ledger: reserved before sending, shared across apps under its lo
 
 test('two publishers writing the same key: dispatches never overlap and are at least 1 s apart, even when one is slow', async () => {
   const reserve = writeLedger(ledgerOpts), sent = [];
-  const slow = async () => { sent.push(['start', now()]); await sleep(5000); sent.push(['end', now()]); };
+  const slow = async () => { await sleep(3000); sent.push(['start', now()]); sent.push(['end', now()]); }; // stalls between reservation and dispatch
   const fast = async () => { sent.push(['start', now()]); sent.push(['end', now()]); };
   await Promise.all([reserve('blob/shared', slow), reserve('blob/shared', fast), reserve('blob/shared', fast)]);
   const starts = sent.filter(([k]) => k === 'start').map(([, t]) => t);
   for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 1000, `dispatch ${i} only ${starts[i] - starts[i - 1]} ms after the last`);
   for (let i = 1; i < sent.length; i += 2) assert.equal(sent[i][0], 'end', 'a dispatch started before the previous one ended');
+});
+
+test('a transport failure on reconcile\'s first read keeps the transaction pointer-uncertain', async () => {
+  await w.publish(release('1', files(1)));
+  kv.before = (k) => { if (k === 'app/hello/pointer') throw new Error('503'); };
+  assert.equal((await w.publish(release('2', files(2)))).result, 'pointer-uncertain');
+  kv.before = () => {};
+  const get = kv.get.bind(kv);
+  kv.get = async (k) => { if (k === 'app/hello/pointer') throw new Error('no answer'); return get(k); };
+  const r = await w.reconcile('hello');
+  assert.equal(r.result, 'pointer-uncertain'); assert.ok(rec().pending);
+  kv.get = get;
+  assert.equal((await w.reconcile('hello')).result, 'completed');
 });
 
 test('read-back keeps reading until the full 60 s deadline: a value visible at 40 s is accepted', async () => {
@@ -300,6 +314,10 @@ test('parseable but damaged records refuse', async () => {
     { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: { 'a.js': { sha256: 'x', size: 1 } } } } },
     { ...good, pending: { state: good.committed, preimage: 'nope', started: 1 } },
     { ...good, completed: 'soon' },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: [] } } },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: {} } } },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, commit: 'not-a-commit' } } },
+    { ...good, committed: { ...good.committed, current: { ...good.committed.current, files: { '../x.js': good.committed.current.files['a.js'] } } } },
   ];
   for (const b of bad) {
     fs.writeFileSync(f, JSON.stringify(b));
