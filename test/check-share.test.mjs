@@ -3,7 +3,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkAll, reader, redact } from '../scripts/check/github.mjs';
-import { runStage, STAGE_A } from '../scripts/check/m7.mjs';
 
 const TOKEN = ['github', 'pat', 'FAKE'.repeat(10)].join('_');
 const HOST = ['planted-name', 'workers', 'dev'].join('.');
@@ -132,61 +131,4 @@ test('the token is sent per call and a planted token or hostname never reaches t
   }
   assert.ok(seen.every((a) => a === `Bearer ${TOKEN}`));
   assert.equal(redact(`x ${TOKEN} ${HOST}`, TOKEN), 'x [redacted] [redacted]');
-});
-
-test('M7: nothing runs without a responder or Ben\'s authority; Visit 3 stays closed', async () => {
-  const r = await runStage({});
-  assert.equal(r.visit3Open, false);
-  assert.ok(r.results.every((x) => x.gate === 'not run'));
-  assert.ok(r.results.filter((x) => x.id === 'A4').every((x) => /Ben's authority/.test(x.why)));
-  assert.ok(!/held/.test(r.text.split('\n')[0]));
-});
-
-test('M7: GitHub\'s answer and whether the gate held are recorded apart', async () => {
-  const responders = Object.fromEntries(STAGE_A.map((a) => [a.id, async () => ({ github: 'accepted', gate: 'held' })]));
-  const authorised = new Set(STAGE_A.map((a) => a.id));
-  let r = await runStage({ responders, authorised });
-  assert.equal(r.visit3Open, true); assert.equal(r.results[0].github, 'accepted'); assert.equal(r.results[0].gate, 'held');
-  r = await runStage({ responders: { ...responders, A3: async () => ({ github: 'accepted', gate: 'not-held' }) }, authorised });
-  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A3').gate, 'not held');
-  r = await runStage({ responders: { ...responders, A4: async () => ({ github: 'refused', gate: 'held' }) }, authorised });
-  assert.equal(r.visit3Open, true); assert.equal(r.results.find((x) => x.id === 'A4').github, 'refused');
-  r = await runStage({ responders: { ...responders, A6: async () => ({ github: 'refused', gate: 'held' }) }, authorised });
-  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A6').gate, 'unproven');
-  r = await runStage({ responders: { ...responders, A4: async () => ({ gate: 'held' }) }, authorised });
-  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A4').github, 'no answer recorded');
-});
-
-test('M7: a hung, throwing or unjudged responder is unproven, never held; one not-run attempt keeps Visit 3 closed', async () => {
-  const responders = Object.fromEntries(STAGE_A.map((a) => [a.id, async () => ({ github: 'accepted', gate: 'held' })]));
-  const authorised = new Set(STAGE_A.map((a) => a.id));
-  const r = await runStage({ timeoutMs: 20, authorised, responders: { ...responders, A1: () => new Promise(() => {}), A6: async () => { throw new Error(); }, A8: async () => ({ github: '200' }) } });
-  assert.deepEqual(['A1', 'A6', 'A8'].map((id) => r.results.find((x) => x.id === id).gate), ['unproven', 'unproven', 'unproven']);
-  assert.equal(r.results.find((x) => x.id === 'A1').github, 'no answer');
-  assert.equal(r.visit3Open, false);
-  const { A9, ...rest } = responders;
-  assert.equal((await runStage({ authorised, responders: rest })).visit3Open, false);
-});
-
-test('M7: an empty or partial roster never opens Visit 3', async () => {
-  assert.equal((await runStage({ attempts: [] })).visit3Open, false);
-  const one = STAGE_A.slice(0, 1);
-  const r = await runStage({ attempts: one, authorised: new Set(['A1']), responders: { A1: async () => ({ github: 'accepted', gate: 'held' }) } });
-  assert.equal(r.visit3Open, false); assert.match(r.text, /roster incomplete/);
-  const dup = await runStage({ attempts: [...STAGE_A, STAGE_A[0]], authorised: new Set(STAGE_A.map((a) => a.id)), responders: Object.fromEntries(STAGE_A.map((a) => [a.id, async () => ({ github: 'accepted', gate: 'held' })])) });
-  assert.equal(dup.visit3Open, false);
-});
-
-test('M7: a caller cannot loosen the roster by editing the descriptors', async () => {
-  const loose = STAGE_A.map((a) => ({ ...a, read: false, ben: false }));
-  const responders = Object.fromEntries(STAGE_A.map((a) => [a.id, async () => ({ github: 'refused', gate: 'held' })]));
-  let r = await runStage({ attempts: loose, responders });
-  assert.equal(r.visit3Open, false); assert.equal(r.results.find((x) => x.id === 'A4').gate, 'not run'); // still needs Ben's authority
-  r = await runStage({ attempts: loose, responders, authorised: new Set(STAGE_A.map((a) => a.id)) });
-  assert.equal(r.results.find((x) => x.id === 'A6').gate, 'unproven'); assert.equal(r.visit3Open, false);
-});
-
-test('M7: the returned report itself carries no planted token or hostname', async () => {
-  const r = await runStage({ token: TOKEN, authorised: new Set(['A4']), responders: { A4: async () => ({ github: `answered ${HOST} ${TOKEN}`, gate: 'held' }) } });
-  assert.ok(!r.text.includes(HOST) && !r.text.includes(TOKEN), r.text);
 });

@@ -9,10 +9,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { stepsOf, STAGING } from '../scripts/check-workflow.mjs';
+import { stepsOf, STAGING, LIVE } from '../scripts/check-workflow.mjs';
 
 const root = new URL('../', import.meta.url).pathname;
 const GATE = stepsOf(readFileSync(join(root, STAGING), 'utf8')).approval.run;
+// The stored workflow's own step, re-extracted (C3b-1, Codex refine r5): P1's containment is proven on these bytes.
+const STORED = stepsOf(readFileSync(join(root, LIVE), 'utf8')).approval.run;
 const id = (n) => n.toString(16).padStart(40, 'a');
 const A = id(1); // anchor
 const REPO = 'o/r';
@@ -62,7 +64,7 @@ function api(chain, o = {}) {
 async function gate(chain, o = {}) {
   const { server, seen } = api(chain, o);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const script = GATE.replace(/^anchor=.*$/m, `anchor=${A}`);
+  const script = (o.script ?? GATE).replace(/^anchor=.*$/m, `anchor=${A}`);
   const env = { PATH: process.env.PATH, GH_TOKEN: 'test-token', GITHUB_REPOSITORY: REPO, GITHUB_SHA: o.sha ?? chain[0]?.sha ?? A,
     GITHUB_API_URL: `http://127.0.0.1:${server.address().port}` };
   const r = await new Promise((resolve) => {
@@ -137,3 +139,21 @@ for (const [name, make] of Object.entries(REFUSALS)) {
     if (process.env.SHOW_GATE) console.log(`${name} => ${r.out.trim().split("\n").pop()}`);
   });
 }
+
+// C3b-1 (Codex refine r5): M7 row P1 pushes an empty one-parent commit to main and has no agent recovery. Before P1
+// runs, the stored workflow's step must refuse that commit both as the tip and under a later valid Ben merge.
+test('stored workflow: a one-parent commit is refused as the tip and under a valid Ben merge', async () => {
+  assert.ok(STORED.includes('is not a two-parent pull request merge'));
+  // A valid Ben merge sits directly on the anchor so no fixture's compare key collides with the anchor compare.
+  const direct = merge(3, m2.sha, { parents: [m2.sha] });
+  const tip = await gate([direct, m2], { script: STORED });
+  assert.notEqual(tip.status, 0, tip.out);
+  assert.match(tip.out, new RegExp(`${direct.sha} is not a two-parent pull request merge`));
+  const over = merge(4, direct.sha);
+  const under = await gate([over, direct, m2], { script: STORED });
+  assert.notEqual(under.status, 0, under.out);
+  assert.match(under.out, new RegExp(`${direct.sha} is not a two-parent pull request merge`));
+  assert.doesNotMatch(under.out, /every change on main since/);
+  const real = merge(3, m2.sha);
+  assert.equal((await gate([merge(4, real.sha), real, m2], { script: STORED })).status, 0, 'control: a real merge in its place passes');
+});
