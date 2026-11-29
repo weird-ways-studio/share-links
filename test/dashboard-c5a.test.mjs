@@ -197,7 +197,7 @@ test('el() sets only allow-listed attributes with allowed values', () => {
     ['id', 'a b'], ['type', 'submit'], ['maxlength', 9], ['__proto__', '#'], ['constructor', '#']]) {
     assert.ok(!attrOk(ATTRS, k, v), `${k}=${v}`);
   }
-  assert.ok(PAGE_JS.includes('var attrOk = ') && PAGE_JS.includes(JSON.stringify(ATTRS)), 'the served script carries both');
+  assert.ok(PAGE_JS.includes(`(${JSON.stringify(ATTRS)}, function attrOk(`), 'the served script passes both into the client');
 });
 
 test('no script from data and no stats writes: static bans on the client and on every STATS statement', async () => {
@@ -208,13 +208,19 @@ test('no script from data and no stats writes: static bans on the client and on 
   const t = setup(); const a = t.link(); t.count(a.linkId, '2026-11-12', 1);
   await t.view();
   assert.ok(t.stats.seen.length >= 2 && t.stats.seen.every((sql) => /^\s*SELECT\b/i.test(sql)), t.stats.seen.join('\n'));
+  for (const f of ['dashboard.mjs', 'dash-views.mjs', 'dash-links.mjs', 'dash-passkeys.mjs', 'dash-enroll.mjs', 'dash-access.mjs']) { // statically
+    const src = readFileSync(new URL(`src/${f}`, root), 'utf8');
+    for (const m of src.matchAll(/STATS[\s\S]{0,300}/g)) assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP)\b/i.test(m[0].split(';')[0]), `${f}: ${m[0].slice(0, 80)}`);
+  }
 });
 
 test('no release storage: the import graph holds no gate or serving module, nothing names RELEASES, and a throwing binding is never touched', async () => {
   const seen = new Set();
   const walk = (f) => {
     if (seen.has(f)) return; seen.add(f);
-    for (const m of readFileSync(new URL(`src/${f}`, root), 'utf8').matchAll(/from '\.\/([\w.-]+\.mjs)'/g)) walk(m[1]);
+    const src = readFileSync(new URL(`src/${f}`, root), 'utf8');
+    assert.ok(!/\bimport\s*\(/.test(src), `${f}: no dynamic import`);
+    for (const m of src.matchAll(/from ['"]\.\/([\w.-]+\.mjs)['"]/g)) walk(m[1]);
   };
   walk('dashboard.mjs');
   for (const f of ['serve.mjs', 'gate.mjs', 'gate-auth.mjs', 'stats.mjs']) assert.ok(!seen.has(f), f);
@@ -225,6 +231,10 @@ test('no release storage: the import graph holds no gate or serving module, noth
   const r = await router(t.env);
   assert.equal((await r.get('/')).status, 200);
   assert.equal((await r.post('/api/overview', { app: 'beat-em' })).status, 200);
+  for (const [p, b] of [['/api/challenge', { kind: 'mint', fields: { app: 'beat-em', label: 'x', days: 14 } }], ['/api/act', { kind: 'pause', fields: {} }],
+    ['/api/enroll/start', { mode: 'add' }], ['/api/enroll/challenge', { requestId: 'x' }], ['/api/enroll/complete', { requestId: 'x' }], ['/api/nope', {}]]) {
+    assert.ok([200, 400, 403, 404, 503].includes((await r.post(p, b)).status), p); // a touched proxy would throw instead
+  }
 });
 
 // The production router with a signed Access token, collecting every response and console call.
@@ -261,4 +271,24 @@ test('M10 for display names: only in LABELS and Ben\'s overview response; never 
     .map(({ name }) => d.db.prepare(`SELECT * FROM ${name}`).all()));
   assert.ok(!dump(t.registry).includes(NAME) && !dump(t.stats).includes(NAME));
   assert.deepEqual(logs, []);
+});
+
+test('build r1 fixes: names that cannot be read fall back to short names; a pending cancel does not close the window; a gate clock just past midnight is tolerated', async () => {
+  const t = setup();
+  t.labels.db.prepare("INSERT INTO app_names (app, name, state, claim, created_at) VALUES ('beat-em', 'Beat-em', 'applied', 'c', 1)").run();
+  t.labels.failRead = (sql) => sql.includes('FROM app_names');
+  const o = await t.view();
+  assert.equal(o.apps.find((x) => x.app === 'beat-em').name, null);
+  t.labels.failRead = null;
+  const p = t.link();
+  t.cancel(p.hash, 'pending', D('2026-11-12') + 1000);
+  t.gap('2026-11-15');
+  t.registry.failAt = 0; // the pending cancel cannot land
+  const r = await t.row(p.id);
+  t.registry.failAt = null;
+  assert.equal(r.state, 'not_confirmed');
+  assert.equal(r.stats.incomplete, true, 'the gate still serves while a cancel is pending');
+  const midnight = D('2026-11-21') - 20_000; // 23:59:40 UTC; the gate's clock is 30 s ahead
+  assert.ok(goodCount({ day: '2026-11-21', opens: 1, previews: 0, last_seen: midnight + 30_000 }, midnight));
+  assert.ok(!goodCount({ day: '2026-11-22', opens: 1, previews: 0, last_seen: midnight }, midnight));
 });

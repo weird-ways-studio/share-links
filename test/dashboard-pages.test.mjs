@@ -37,6 +37,7 @@ async function dashboard() {
 }
 const SHOTS = process.env.C4E_SHOTS;
 
+const HELLO = 'hello <img src=x onerror=alert(4)>'; // a hostile display name (card C5a); still contains "hello"
 async function server({ seedApps = "('beat-em'), ('hello')" } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'c4e-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
@@ -49,6 +50,8 @@ async function server({ seedApps = "('beat-em'), ('hello')" } = {}) {
   const registry = new FakeD1(new URL('schema/registry.sql', root));
   const stats = new FakeD1(new URL('schema/stats.sql', root)); // card C5a: the gate's counts, read by the views
   registry.db.exec(`INSERT INTO state (id, generation) VALUES (1, 7); INSERT INTO apps (app) VALUES ${seedApps}`);
+  const name = labels.db.prepare("INSERT INTO app_names (app, name, state, claim, created_at) VALUES (?, ?, 'applied', 'c', 1)");
+  name.run('hello', HELLO); name.run('<img src=x onerror=alert(3)>', 'Planted'); // a hostile app_names.app is never shown
   const env = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: 'aud-1', OWNER_EMAIL: BEN, GATE_ORIGIN: 'https://gate.example.test',
     LABELS: labels, REGISTRY: registry, STATS: stats };
   const app = (await dashboard())({ keys });
@@ -73,6 +76,9 @@ async function open(pw, engine, scheme, s) {
   const errors = [];
   let shooting = false; // WebKit's screenshot injects a style element, which the page's CSP refuses: not a page error
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  // Card C5a (build r1 F1): a dialog (an alert from injected script) or any request off the dashboard's origin fails.
+  page.on('dialog', (d) => { errors.push(`dialog: ${d.message()}`); d.dismiss().catch(() => {}); });
+  page.on('request', (r) => { const u = r.url(); if (!u.startsWith(s.env.DASHBOARD_ORIGIN + '/') && !u.startsWith('about:')) errors.push(`request: ${u}`); });
   page.on('console', (m) => {
     if (m.type() !== 'error' || (shooting && /Refused to apply a stylesheet/.test(m.text()))) return;
     errors.push(`console: ${m.text()}`);
@@ -263,7 +269,8 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
     s.labels.db.prepare("INSERT INTO app_names (app, name, state, claim, created_at) VALUES ('beat-em', ?, 'applied', 'c', 1)").run('Beat-em <i>!</i>');
     s.labels.db.prepare("INSERT INTO passkeys (id, public_key, counter, created_at) VALUES ('k', x'00', 0, ?)").run(Date.now());
     const end = (Math.floor(Date.now() / 864e5) + 14) * 864e5;
-    const rows = [[1, HOSTILE, end], [2, LONG, end], [3, HOSTILE2, end], [4, 'Ended one', Date.now() - 864e5], [5, 'Pending one', end], [6, 'Gone one', end]];
+    const rows = [[1, HOSTILE, end], [2, LONG, end], [3, HOSTILE2, end], [4, 'Ended one', Date.now() - 864e5], [5, 'Pending one', end], [6, 'Gone one', end],
+      [7, 'Preview only', end]];
     for (const [i, label, exp] of rows) {
       s.labels.db.prepare("INSERT INTO labels (id, token_hash, app, label, expires_at, state, claim, created_at) VALUES (?, ?, 'beat-em', ?, ?, 'shown', 'c', 1)")
         .run(i, String(i).repeat(64), label, exp);
@@ -272,7 +279,9 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
     // Card C5a: stats for the rows (row 3 has no registry link: missing), and one gap today.
     const today = new Date().toISOString().slice(0, 10);
     const c = s.stats.db.prepare('INSERT INTO counts (link_id, day, opens, previews, last_seen) VALUES (?, ?, ?, ?, ?)');
-    c.run(1, today, 23, 2, Date.now() - 2 * 3_600_000); c.run(4, today, 4, 0, Date.now() - 864e5 / 2);
+    c.run(1, today, 23, 2, Date.now() - 2 * 3_600_000); c.run(4, today, 4, 1, Date.now() - 864e5 / 2);
+    c.run(5, today, 2, 0, Date.now() - 60_000); c.run(7, today, 0, 3, null);
+    s.stats.db.exec('PRAGMA ignore_check_constraints = ON'); c.run(2, today, 1e309, 0, Date.now()); // a planted bad count
     s.stats.db.prepare('INSERT INTO gaps (day) VALUES (?)').run(today);
     const j = s.labels.db.prepare("INSERT INTO journal (kind, token_hash, app, value, state, claim, created_at) VALUES (?, ?, ?, ?, ?, 'c', 1)");
     j.run('cancel', '6'.repeat(64), 'beat-em', 1, 'applied');
@@ -290,7 +299,9 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
       await shot('home-load-failed');
       await page.reload();
       await see(page, 'Tap an app'); await shot('home');
-      assert.ok((await text(page)).includes('3 active links'), 'the missing link is not counted');
+      assert.ok((await text(page)).includes('4 active links'), 'the missing link is not counted');
+      assert.equal(await page.locator('#main b').filter({ hasText: HELLO }).count(), 1, 'a hostile display name is text');
+      assert.ok(!(await text(page)).includes('Planted'), 'a hostile app_names.app is never shown');
       assert.equal(await page.locator('#main b').filter({ hasText: 'x<b>y</b>' }).count(), 0, 'a hostile app name is never shown');
       await see(page, 'Invalid app name');
       assert.equal(await page.locator('#main b').filter({ hasText: 'Beat-em <i>!</i>' }).count(), 1, 'a display name is text');
@@ -301,8 +312,12 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
       assert.match(t0, /Opened 23 times on 1 day · last 2h ago · 2 previews/);
       assert.match(t0, /may be incomplete/);
       assert.match(t0, /Link missing \(restored\?\)/);
-      assert.match(t0, /Ended \d+ \w+ · opened 4 times on 1 day/);
+      assert.match(t0, /Ended \d+ \w+ · opened 4 times on 1 day · 1 preview/);
       assert.equal(await page.locator('.row', { hasText: HOSTILE2 }).getByRole('button', { name: 'Cancel' }).count(), 1, 'a missing link keeps Cancel');
+      assert.match(t0, /Not opened yet · ends \d+ \w+ · 3 previews/);
+      assert.match(await page.locator('.row', { hasText: LONG }).innerText(), /Stats unavailable · ends/, 'a planted 1e309 count');
+      await page.locator('summary').click();
+      assert.match(await text(page), /Cancelled 1 Jan · never opened/);
       assert.equal(await page.locator('#main img, #main script').count(), 0, 'text only');
       const box = await page.locator('.row', { hasText: LONG }).boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= 390, 'a 60-character word wraps inside the phone width');
@@ -310,7 +325,7 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
       j.run('cancel', '5'.repeat(64), 'beat-em', 1, 'pending');
       s.registry.failAt = 0; // the pending cancel cannot land, so it stays "not confirmed"
       await page.reload(); await page.locator('.nm', { hasText: 'Beat-em' }).click();
-      await see(page, 'Cancel not confirmed yet'); await shot('links-not-confirmed');
+      await see(page, 'Cancel not confirmed yet · opened 2 times on 1 day'); await shot('links-not-confirmed');
       s.registry.failAt = null;
       await page.locator('.row', { hasText: LONG }).getByRole('button', { name: 'Cancel' }).click();
       await see(page, `Cancel ${LONG}?`); await shot('cancel-long');
@@ -362,6 +377,15 @@ test('WebKit, light and dark: every screen and state that needs no passkey cerem
       assert.ok(!(await text(page)).includes('Not opened yet') && !(await text(page)).includes('never opened'));
       assert.match(await text(page), /Ended \d+ \w+ · stats unavailable/);
       s.stats.failRead = null;
+      // A failed registry read: Home cannot count links; rows are unknown, keep Cancel, claim nothing.
+      s.registry.failRead = (sql) => sql.includes('FROM links');
+      await page.getByText('‹ Apps').click();
+      await see(page, 'Link count unavailable'); await shot('home-count-unavailable');
+      await page.locator('.nm', { hasText: 'Beat-em' }).click();
+      await see(page, 'Stats unavailable');
+      assert.ok(!/Link missing|Not opened yet|Opened/.test(await text(page)), 'unknown rows claim nothing');
+      assert.ok(await page.locator('.row', { hasText: 'Preview only' }).getByRole('button', { name: 'Cancel' }).count() === 1);
+      s.registry.failRead = null;
       // The browser logs the deliberate failed loads itself: one aborted, one 403.
       assert.equal(errors.filter((e) => !/Failed to load resource/.test(e)).length, 0, errors.join('\n'));
       assert.ok(errors.length <= 2);

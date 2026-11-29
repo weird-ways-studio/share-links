@@ -25,7 +25,7 @@ async function chunked(db, sql, lead, values) { // sql has one "(?)" list; lead 
 
 // A raw counts row is usable only if it could have come from the gate (src/stats.mjs).
 export function goodCount(c, now) {
-  return typeof c.day === 'string' && DAYRE.test(c.day) && c.day <= utcDay(now) && isNat(c.opens) && isNat(c.previews) &&
+  return typeof c.day === 'string' && DAYRE.test(c.day) && c.day <= utcDay(now + SKEW_MS) && isNat(c.opens) && isNat(c.previews) &&
     (c.opens === 0 ? c.last_seen === null : isNat(c.last_seen) && c.last_seen <= now + SKEW_MS);
 }
 
@@ -64,11 +64,14 @@ export async function overview(env, app, now) {
   const db = env.LABELS;
   const pause = await db.prepare("SELECT value, state FROM journal WHERE kind = 'pause' ORDER BY seq DESC LIMIT 1").first();
   const registered = (await env.REGISTRY.prepare('SELECT app FROM apps ORDER BY app').all()).results.map((a) => a.app);
-  const names = new Map((await db.prepare("SELECT app, name FROM app_names WHERE state = 'applied'").all()).results
-    .filter((n) => typeof n.app === 'string' && APP.test(n.app) && goodName(n.name)).map((n) => [n.app, n.name]));
+  let names = new Map(); // display names are decoration: if they cannot be read, short names show
+  try {
+    names = new Map((await db.prepare("SELECT app, name FROM app_names WHERE state = 'applied'").all()).results
+      .filter((n) => typeof n.app === 'string' && APP.test(n.app) && goodName(n.name)).map((n) => [n.app, n.name]));
+  } catch { /* short names */ }
   const rows = (await db.prepare(`SELECT l.id, l.app, l.label, l.expires_at, l.created_at, l.token_hash,
     (SELECT j.state FROM journal j WHERE j.kind = 'cancel' AND j.token_hash = l.token_hash ORDER BY j.seq DESC LIMIT 1) AS cancel,
-    (SELECT min(j.created_at) FROM journal j WHERE j.kind = 'cancel' AND j.token_hash = l.token_hash) AS cancel_at
+    (SELECT min(j.created_at) FROM journal j WHERE j.kind = 'cancel' AND j.token_hash = l.token_hash AND j.state = 'applied') AS cancel_at
     FROM labels l WHERE l.state = 'shown' ORDER BY l.id DESC`).all()).results;
   let ids = null; // token hash -> registry row id; null when the registry could not be read
   try {

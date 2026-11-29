@@ -8,7 +8,7 @@
 // database value can reach an attribute.
 export const ATTRS = { id: '^[a-z]+$', for: '^[a-z]+$', maxlength: '^[0-9]+$', autocomplete: '^off$', role: '^button$', type: '^button$', href: '^#$' };
 export function attrOk(attrs, k, v) { return Object.hasOwn(attrs, k) && typeof v === 'string' && new RegExp(attrs[k]).test(v); }
-export function client(attrs) {
+export function client(attrs, attrOk) {
   'use strict';
   const main = () => document.getElementById('main');
   let view = 0, data = { apps: [], links: [], passkeys: { count: 0 } };
@@ -68,9 +68,9 @@ export function client(attrs) {
     const s = l.stats, end = `ends ${day(l.expires_at)}`;
     const opened = !s ? 'stats unavailable' : s.opens ? `opened ${n(s.opens, 'time')} on ${n(s.days, 'day')}` : 'never opened';
     const prev = s && s.previews ? ` · ${n(s.previews, 'preview')}` : '';
-    if (l.state === 'ended') return `Ended ${day(l.expires_at)} · ${opened}`;
-    if (l.state === 'cancelled') return `Cancelled${l.cancelled_at ? ` ${day(l.cancelled_at)}` : ''} · ${opened}`;
-    if (l.state === 'not_confirmed') return `Cancel not confirmed yet · ${opened}`;
+    if (l.state === 'ended') return `Ended ${day(l.expires_at)} · ${opened}${prev}`;
+    if (l.state === 'cancelled') return `Cancelled${l.cancelled_at ? ` ${day(l.cancelled_at)}` : ''} · ${opened}${prev}`;
+    if (l.state === 'not_confirmed') return `Cancel not confirmed yet · ${opened}${prev}`;
     const now = !s ? `Stats unavailable · ${end}` : s.opens ? `Opened ${n(s.opens, 'time')} on ${n(s.days, 'day')} · last ${ago(s.last_seen)}${prev}`
       : `Not opened yet · ${end}${prev}`;
     return paused ? `Paused · ${now}` : now;

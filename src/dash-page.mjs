@@ -12,8 +12,9 @@ export const PAGE_HTML = `<!doctype html>
 
 // The Worker bundler keeps function names by wrapping them in a __name(fn, name) helper that lives in the Worker
 // bundle, not in this served text; this identity shim makes the served script run either way (test: bundled build).
-// Card C5a: attrOk travels with the client (its own source text) and the allow-list as data.
-export const PAGE_JS = `var __name = (f) => f;\nvar attrOk = ${attrOk.toString()};\n(${client.toString()})(${JSON.stringify(ATTRS)});\n`;
+// Card C5a: attrOk is passed into the client as an argument (its own source text) and the allow-list as data, so no
+// free identifier links the two (a renaming bundler cannot break it).
+export const PAGE_JS = `var __name = (f) => f;\n(${client.toString()})(${JSON.stringify(ATTRS)}, ${attrOk.toString()});\n`;
 
 export const PAGE_CSS = `:root{--bg:#fff;--soft:#f5f4f1;--ink:#17181a;--mute:#6c7076;--line:#ecebe7;--acc:#0f6e66;--on:#fff;--dark:#17181a}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121314;--soft:#1c1d1f;--ink:#f1f1f2;--mute:#9a9ea5;--line:#2a2b2e;--acc:#5fcfc3;--on:#0c1514;--dark:#f1f1f2}}
