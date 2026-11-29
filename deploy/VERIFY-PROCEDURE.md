@@ -112,7 +112,7 @@ Codex must report a fix-now finding if any of these does not hold for `deploy.ym
 7. Both Wrangler configs are written by the workflow itself, from environment variables whose shapes are checked
    first, without printing them.
 8. After install and before the Wrangler configs are written (so it runs even with no variables set), an approval
-   gate step (the only step given the workflow token, `github.token`, read only) refuses unless: `main` at `github.sha` descends from the one 40-character anchor written in the step; every
+   gate step (the only run step that may use the workflow token, `github.token`, read only; the pinned checkout gets the read-only default token and does not persist it) refuses unless: `main` at `github.sha` descends from the one 40-character anchor written in the step; every
    first-parent commit from `github.sha` back to the anchor is a two-parent merge of exactly one merged pull request
    into `main` whose head is that merge's second parent and which `benculbert` merged; for each, `benculbert`'s
    latest decisive review (approved,

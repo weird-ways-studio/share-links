@@ -416,7 +416,7 @@ opens a pull request, GitHub requests no code-owner review and one approval from
    `main`'s reviewed copy and the only change, comments, and approves it (Ben cannot approve his own); Ben merges.
    The agent's approval is safe here because of item 3: the only content it can let through is the copy Ben already
    approved. Ben never taps **Update branch** (it would make him the last pusher); the agent updates its branches.
-3. **The deploy job refuses what Ben did not merge and approve** (step 6, before the configs, the only step given the workflow token, read only,
+3. **The deploy job refuses what Ben did not merge and approve** (step 6, before the configs, the only run step that may use the workflow token, read only; the pinned checkout gets the read-only default token and does not persist it (Ben, 2026-11-29),
    job permission `pull-requests: read`). It walks `main`'s first-parent history from the commit being deployed back
    to an anchor written in the step, and refuses unless every commit is the merge of exactly one pull request whose
    head is the merge's second parent, merged by `benculbert`, and either (a) `benculbert`'s latest decisive review approves exactly that head,
