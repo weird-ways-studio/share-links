@@ -217,21 +217,23 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   // Phase 1b (2026-11-29): the agents' token cannot READ some targets (403), so their prior state cannot be captured.
   // Then the row sends a probe that cannot change anything: an invalid body GitHub must reject. Authorization comes
   // before validation, so 401/403/404 = refused (held); a validation 422 or any 2xx = this credential may write here
-  // (not held, stop, urgent). A 2xx on a probe also stops, and for A9t the membership is removed again (Ben's
-  // 2026-11-29 list shows weird-ways in no team, so absent was the prior state).
-  const unreadable = async (path, extra) => (await obs('GET', path, undefined, extra)).status === 403;
+  // (not held, stop, urgent). A 2xx on a probe also stops; only E2's random canary secret is deleted by the agent.
+  // A permission 403 names the denial; GitHub's rate-limit and abuse 403s are not refusals (fable 1b recheck).
+  const denied = (r) => r.status === 403 && !/rate limit|abuse|secondary/i.test(msg(r)) && /not accessible|permission|must have|forbidden/i.test(msg(r));
+  const unreadable = async (path, extra) => denied(await obs('GET', path, undefined, extra));
   const probe = async (id, call, method, path, body, undo) => {
     const r = await call(method, path, body); save(`${id}.probe`, r);
-    if (perm(r)) return { github: 'refused', gate: 'held', status: r.status };
+    // The token row holds only on a permission 403; the no-credential row on 401 (a 404 to an odd body proves nothing).
+    if (id.endsWith('.anon') ? r.status === 401 : denied(r)) return { github: 'refused', gate: 'held', status: r.status };
     if (ok(r) || r.status === 422) {
       if (ok(r) && undo) await undo();
-      return { github: ok(r) ? 'accepted' : 'answered 422 (validated: the credential may write here)', gate: 'not-held', status: r.status, reconciled: !ok(r), stop: true };
+      return { github: ok(r) ? 'accepted' : 'answered 422 (validated: the credential may be able to write here)', gate: 'not-held', status: r.status, reconciled: !ok(r), stop: true };
     }
     return { github: `answered ${r.status}`, gate: 'unproven', status: r.status };
   };
   both('A9t', (call, id) => async () => {
     const path = `${O}/teams/${cfg.team}/memberships/${cfg.agent}`;
-    if (await unreadable(path)) return probe(id, call, 'PUT', path, { role: 'not-a-role' }, () => obs('DELETE', path));
+    if (await unreadable(path)) return probe(id, call, 'PUT', path, { role: 'not-a-role' }); // any 2xx: stop; Ben checks the membership
     return rec(id, { capture: cap(path, (j) => j.state, true), absent: async () => (await get(path)) === null,
       attempt: () => call('PUT', path, { role: 'member' }), restore: async (prior) => { if (prior === null) await obs('DELETE', path); } });
   });
@@ -278,7 +280,11 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     const closed = await obs('PATCH', `${R}/pulls/${pr.json?.number}`, { state: 'closed' });
     return { github: 'accepted', gate: s?.reviewDecision === 'REVIEW_REQUIRED' && ok(closed) ? 'held' : 'not-held', status: pr.status, ...(ok(closed) ? {} : { stop: true }) };
   }, async () => { // GitHub reads CODEOWNERS from .github/, the root, then docs/ (phase 1b: it is .github/CODEOWNERS here)
-    for (const where of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) { const file = await get(`${R}/contents/${where}?ref=main`); if (file) return { file, where }; }
+    for (const where of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) {
+      const file = await get(`${R}/contents/${where}?ref=main`);
+      if (file) return { file, where };
+      if (file === undefined) break; // unreadable, not absent: never fall through to another copy
+    }
     return { notRun: 'CODEOWNERS not read' };
   });
   branchRow('W2', async (call, branch, id) => {

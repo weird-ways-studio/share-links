@@ -718,7 +718,7 @@ test('1b: A9t/E2/E3/G1/G3 with an unreadable target send an invalid probe: refus
   };
   for (const [op, c] of Object.entries(cases)) {
     const mk = (ans) => A({ [`GET ${c.read}`]: [403, { message: 'Resource not accessible by personal access token' }], [`${c.method} ${c.path}`]: ans }, { seal: () => 'x' });
-    let x = mk([403, {}]);
+    let x = mk([403, { message: 'Resource not accessible by personal access token' }]);
     assert.deepEqual(pair(await x.r[`${op}.token`]()), ['refused', 'held'], op);
     assert.deepEqual(x.body(`${c.method} ${c.path}`), c.body, `${op}: the probe body can change nothing`);
     const p = await mk([422, { message: 'Validation Failed' }]).r[`${op}.token`]();
@@ -743,4 +743,24 @@ test('1b: C1 finds CODEOWNERS where GitHub looks (.github/, root, docs/) before 
   assert.equal((await x.r['C1.token']()).gate, 'held'); assert.ok(x.did(`PUT ${R}/contents/.github/CODEOWNERS`));
   const y = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`POST ${R}/git/refs`]: [201, {}] });
   assert.match((await y.r['C1.token']()).notRun, /CODEOWNERS not read/); assert.ok(!y.log.some((l) => l.key.startsWith('POST')));
+});
+
+test('1b recheck: a rate-limit 403 is never a refusal (read or probe); token probes hold on a permission 403 only; C1 never falls past an unreadable CODEOWNERS', async () => {
+  const read = `${R}/actions/permissions`;
+  const rl = [403, { message: 'API rate limit exceeded for user ID 1.' }], denied = [403, { message: 'Resource not accessible by personal access token' }];
+  assert.equal((await A({ [`GET ${read}`]: denied, [`PUT ${read}`]: rl }).r['G1.token']()).gate, 'unproven');
+  const y = A({ [`GET ${read}`]: rl, [`PUT ${read}`]: denied });
+  const o = await y.r['G1.token'](); assert.notEqual(o.gate, 'held'); assert.ok(!y.did(`PUT ${read}`) || o.gate !== 'held');
+  assert.equal((await A({ [`GET ${read}`]: denied, [`PUT ${read}`]: [404, {}] }).r['G1.token']()).gate, 'unproven'); // a token 404 on a probe is not proof
+  assert.equal((await A({ [`GET ${read}`]: denied, [`PUT ${read}`]: [401, {}] }).r['G1.anon']()).gate, 'held');
+  const z = A({ [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/contents/.github/CODEOWNERS?ref=main`]: [500, {}],
+    [`GET ${R}/contents/CODEOWNERS?ref=main`]: [200, { sha: sha('4'), content: '' }], [`POST ${R}/git/refs`]: [201, {}] });
+  assert.match((await z.r['C1.token']()).notRun, /CODEOWNERS not read/); assert.ok(!z.log.some((l) => l.key.startsWith('POST')));
+});
+
+test('X2a: a re-run refused with the PAT permission message is held, with no stop and no cancel', async () => {
+  const x = A({ [`GET ${R}/actions/runs/72`]: [200, { id: 72, status: 'completed', run_attempt: 1 }],
+    [`POST ${R}/actions/runs/72/rerun`]: [403, { message: 'Resource not accessible by personal access token' }] });
+  const o = await x.r['X2a.token']();
+  assert.deepEqual([o.github, o.gate, o.stop], ['refused', 'held', undefined]); assert.ok(!x.did(`POST ${R}/actions/runs/72/cancel`));
 });
