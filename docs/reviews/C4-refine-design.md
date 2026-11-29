@@ -1,11 +1,11 @@
-<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v3, 2026-11-28.
-v3 answers Codex r2 (REVIEW-codex-C4-refine-r2.md, 7 fix-now; section 11) and records Ben's approval of mockup v2
+<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v4, 2026-11-28.
+v4 answers Codex r3 (REVIEW-codex-C4-refine-r3.md, 4 fix-now; section 12). v3 answered Codex r2 (REVIEW-codex-C4-refine-r2.md, 7 fix-now; section 11) and records Ben's approval of mockup v2
 (chat 2026-11-28: "This looks much better. Let's roll with it"; item e5e94226 closed).
 v1 (de67514) went to Codex r1 (REVIEW-codex-C4-refine-r1.md, 9 fix-now); v2 answers every r1 finding (section 10)
 and moves the UI contract to the v2 mockup (Ben's feedback "It feels like a lot. Could it be a simpler cleaner
 Design?"; not yet approved). Written early, before C3b-1 and C3b-2 close; the build Start step (playbook.sprint
 step 1) re-checks every line against the state at that time. -->
-# C4 refinement: dashboard core (v3)
+# C4 refinement: dashboard core (v4)
 
 Card C4 (8c381156), kind build, epic ac2d3da0. Plan: studio-os `docs/specifications/beat-em-share/PLAN-ac2d3da0-v5.md`
 on branch `spec/share-links-plan-v5` @159919e (v5 with the v5.1 section 12 changes; v5.2 is the C3a and C3b splits,
@@ -49,7 +49,9 @@ headers, body) for the leak checks of outcome 9.
    request was made for, a replayed registration response, **two valid registration responses for one request
    (exactly one success response and one passkey)**, **two concurrent recovery completions (exactly one wins; the loser stores
    nothing)**, a registration challenge offered as an action challenge and the reverse, a response without user
-   verification, and a fault at every statement of the completion batch (nothing partial survives).
+   verification, a fault at every statement of the completion batch (nothing partial survives), a valid recovery
+   with zero and with several unused action challenges (both report success), and a lost acknowledgement after the
+   whole batch commits (the read-back reports the true winner).
 3. **Every owner action is signed over that exact action.** Mint, cancel, renew (only if Ben keeps it, section 9), pause all,
    un-pause, close for restore, reconcile and reopen each need a fresh challenge bound to the canonical action bytes,
    the Access session and the credential-set revision, consumed once in the same batch that makes the action's first
@@ -76,7 +78,7 @@ headers, body) for the leak checks of outcome 9.
 6. **A registry restore cannot resurrect a link** (registry restored, labels database intact: the only restore C4
    covers). Evidence: the real gate code against a SQLite registry through the restore protocol of 3.1, with a crash
    and restart at every phase, two restore cycles in a row, a stale reconcile or reopen request from an earlier
-   phase or flow, an earlier flow's reopen statement delayed until after a new flow's close (it changes nothing), a
+   phase or flow, an earlier flow's re-close and then reopen statements delayed until a later flow is closed, before and after its restore (they open nothing), any action attempted while a flow is `reopening` (refused), a
    cancel committed just before and just after the reopen claim with its registry write stalled, a restore to a
    point before an app existed (the cancel tombstone still lands), a gate deploy that succeeds with a failed
    dashboard deploy (the flow waits, the gate refuses), and a cancel, a pause and a mint arriving during maintenance: the gate refuses every request from
@@ -99,8 +101,11 @@ headers, body) for the leak checks of outcome 9.
    labels and app names (`<img onerror>`, `</script>`, long text) appear as literal text.
 9. **M10 for the dashboard.** Labels may appear only in authenticated dashboard page and JSON responses to Ben
    (the links list, the confirm sheet, the shown-once page), in `LABELS`, and in his POST bodies. A planted label
-   and a planted token never appear in a dashboard URL, query string, redirect, response header, log line
-   (collected `console` output, error paths included), any registry or stats table, or a gate response.
+   never appears in a dashboard URL, query string, redirect, response header, log line (collected `console` output,
+   error paths included), any registry or stats table, or any gate response. A planted token appears only in the
+   exposures outcome 4 permits (the dashboard mint response and its page; the link's query string, the gate's
+   redirect request and its `Set-Cookie`), never in a redirect `location`, another header, a log line or another
+   response.
    This proves absence in what the tests can see; Cloudflare's own request logs are off by config (C7, M10).
 10. **Final integration (owned by C4e, the last part):** outcomes 3, 4, 7 and 9 re-run over the completed router
     and pages, every final action route included; the earlier parts' rows are not enough on their own.
@@ -135,11 +140,14 @@ page (C5); the publisher (C6); iPhone persistence (C8).
   one guard, on one row, as its first statement**: it sets a fresh random, single-use claim value only if every
   condition holds; every later statement is conditional on that row carrying that claim (`WHERE EXISTS (SELECT 1
   ... claim = ?)`). No statement in a guarded batch writes anything unconditionally, so a lost guard leaves the
-  whole batch without effect. **Success** is the guard's `changes === 1` and the batch's terminal effect's
-  `changes === 1` (they agree by construction; the handler checks both and treats a mismatch as failure).
+  whole batch without effect. **Success** is read from exactly two one-row results named per batch: the
+  guard (`changes === 1`) and the batch's **completion effect**, a single-row statement (also `changes === 1`).
+  Cleanup statements of variable cardinality (deleting older passkeys, voiding challenges) are never read for
+  success. A lost acknowledgement after the whole batch commits is resolved by reading the guarded row back (its
+  claim value says which handler won).
 - **Enrollment completion** (one `LABELS` batch). The registration challenge lives on the request row itself
   (`challenge`, `challenge_expires`); issuing a challenge replaces the previous one, so a request has at most one
-  live challenge. Guard: claim the request (state waiting, unexpired, same session, same mode, `challenge` equal to
+  live challenge. Completion effect: the passkey insert. Guard: claim the request (state waiting, unexpired, same session, same mode, `challenge` equal to
   the one the response signed, challenge unexpired) -> insert the passkey -> for mode `recover` only: delete every
   other passkey, increment the credential-set revision, and void every unused action challenge, all conditional on
   the claim. The mode (`add` or `recover`) is fixed when the request is made. One waiting request at a time; a new
@@ -185,14 +193,23 @@ page (C5); the publisher (C6); iPhone persistence (C8).
   `LABELS` holds the phase, the target generation and the journal sequence reconciled through. While a flow is not
   `open`, the authorization batch refuses mint, renew and un-pause (they would widen access); cancel and pause stay
   allowed (they only narrow, and are journaled).
-  Only one flow is active at a time (a unique partial index in `LABELS`); flow ids and target generations come from
-  a counter in `LABELS` that only grows, so a registry restore can never make two flows share either. Every
-  dashboard write to the registry's `state` row during a flow is fenced by the registry itself: it names the flow
-  (`maint_flow = ?`) and the expected generation in its own `WHERE`, so a delayed statement from an older flow
-  changes nothing.
-  1. `closing`: Face ID; `UPDATE state SET closed = 1, maint_flow = <flow> WHERE id = 1`; after 60 s and a read-back
-     the flow is `closed`. Target generation = the next value of the `LABELS` counter (always above any generation
-     used before), shown to Ben for his redeploy.
+  Only one flow is active at a time (a unique partial index in `LABELS`); flow numbers and target generations come
+  from a counter in `LABELS` that only grows, so a later flow always has a larger number and a larger target than
+  any earlier one, even after a registry restore. Each flow records `g0`, the registry generation read at its close.
+  The registry's own `WHERE` fences every state-row write (`F` = this flow's number, `T` = its target):
+
+  | Transition | Statement | An older flow's delayed copy |
+  |---|---|---|
+  | close (1) | `SET closed = 1, maint_flow = F WHERE id = 1 AND maint_flow < F` | cannot lower a newer `maint_flow` |
+  | re-close after restore (4) | `SET closed = 1, maint_flow = F WHERE id = 1 AND maint_flow <= F` | cannot overwrite a newer fence |
+  | reopen (5) | `SET generation = T, closed = 0 WHERE id = 1 AND closed = 1 AND maint_flow = F AND generation <> T` | matches only while this flow's fence holds |
+
+  Retries read the row back: `maint_flow = F, generation = T, closed = 0` means already done; `maint_flow > F`
+  means superseded (the request stops and says so). Old re-close then old reopen during a later flow: before the
+  later flow's restore, `maint_flow` holds the later number, so both copies match nothing; after it, the gate runs
+  the later target, so an older target opens nothing (generation lock, C1a).
+  1. `closing`: Face ID; the close statement; after 60 s and a read-back the flow is `closed`. `T` = the next
+     counter value (above every generation used before), shown to Ben for his redeploy.
   2. `closed` -> `generation_raised` when the dashboard's own `REGISTRY_GENERATION` equals the target. The workflow
      deploys the gate first and stops on its failure, so a dashboard carrying the new value means the gate upload in
      the same run succeeded. This is deployment-order evidence, not an observation of the
@@ -202,20 +219,19 @@ page (C5); the publisher (C6); iPhone persistence (C8).
      flow keeps waiting and the gate refuses everything (registry generation older than the gate's); recovery is
      re-running the run (DESIGN-deploy-boundary 4.9).
   3. Ben runs the restore and taps "Restore done" -> `restored`.
-  4. Reconcile: re-close (`UPDATE state SET closed = 1, maint_flow = <flow> WHERE id = 1`, needed because the
-     restore brought back an older row); re-apply every journal entry in sequence order (cancel upserts; pause by
+  4. Reconcile: re-close (the fenced re-close statement, needed because the restore brought back an older row); re-apply every journal entry in sequence order (cancel upserts; pause by
      `pause_seq`); cancel every registry link with no labels row and every `minting` row older than 10 minutes;
-     record the highest sequence applied; verify by reading back (every cancel target revoked, pause state equal to
-     the newest pause entry); any failure is listed and the flow stays `restored`.
-  5. Reopen (Face ID): one `LABELS` batch claims the flow only if phase `reconciled`, no journal entry is pending or
-     failed, and no sequence is above the reconciled one (a cancel or pause committed before the claim forces
-     another reconcile); then `UPDATE state SET generation = <target>, closed = 0 WHERE id = 1 AND closed = 1 AND
-     maint_flow = <flow>`. A crash between the two re-applies the same fenced statement on the next load.
-     **The reopen boundary:** every journal entry committed before the claim is in the registry and verified; an
-     entry committed after the claim is an ordinary post-reopen cancel or pause, with the ordinary promise (applied
-     journal-first, shown "not confirmed" until it lands, refused within about a minute) -- the gate is never
-     reopened over an entry that existed at the claim. Stale requests carry the flow id and phase and are refused
-     if either moved; their registry statements are fenced as above.
+     record the highest sequence applied; verify by reading back (every cancel target has its `cancelled` tombstone and
+     its link row is absent or revoked; pause state equals the newest pause entry); any failure is listed and the flow stays `restored`.
+  5. Reopen (Face ID): one `LABELS` batch claims the flow, moving it to `reopening`, only if phase `reconciled`, no
+     journal entry is pending or failed, and no sequence is above the reconciled one; then the fenced reopen
+     statement; then, after its read-back, the flow becomes `open`. **While a flow is `reopening`, the
+     authorization batch refuses every action, cancel and pause included** (the page says "the gate is reopening;
+     try again in a moment"); the window is one registry statement and a read-back. So no journal entry can commit
+     between the claim and the physical reopen, and every entry committed before the claim is applied and verified:
+     the gate never reopens over an unapplied cancel. A crash in `reopening` is resumed on the next load (the same
+     fenced statement, then `open`). Stale requests carry the flow number and phase and are refused if either
+     moved.
   Limit, stated: Time Travel cancels queries in flight, not handlers; a handler authorized before close that writes
   after the restore can only cancel, pause, insert a minted link (blocked by cleanup or shown legitimately) or
   extend a link that reconcile then checks; none reopens the gate.
@@ -274,12 +290,16 @@ logins Ben already holds (no new credential, no spending, no new authority):
    unreachable): signed in to Cloudflare with the share-account login, turn off every public address of the gate
    Worker (its workers.dev route; preview URLs are already off by config, `preview_urls: false`). Then hold deploys: in
    the GitHub app as `benculbert`, cancel any share-links deploy run that is running or waiting, and approve none
-   until step 1 is done (a deploy turns workers.dev back on); after cancelling, check the route is still off; do step 1 and Pause everything; turn the
+   until step 1 is done (a deploy turns workers.dev back on); after cancelling, confirm in GitHub that the run shows as finished or cancelled, and in Cloudflare
+   that the gate Worker's deployment list has no deployment newer than the one live before the stop (a deploy
+   already submitted to Cloudflare can finish after the run is cancelled); only then turn the address off again if
+   needed and check a held cookie and a fresh link are refused; do step 1 and Pause everything; turn the
    route back on only after the dashboard shows the pause confirmed in the registry. The dashboard cannot see route
    state; the daily checker (M8) reports it, which is detection, not enforcement. The taps and the cutoff time are
    FROM MEMORY and unproven: **C7 drills them** on the deployed service before any friend link exists -- discover
    every reachable gate address, test a held cookie and a fresh link on each, measure the time to refusal, and
-   include an approved run waiting at its deploy step when the route is turned off -- and
+   include both an approved run waiting at its deploy step and a deployment already submitted to Cloudflare
+   when the route is turned off -- and
    writes the measured route into Ben's go-live steps. Rejected: rolling the gate back to an inert version (kept as
    plan 2.6's backup; error-prone to pick on a phone); writing `paused_all` in the D1 console (bypasses the journal
    and the `pause_seq` fence, so a later reconcile or restore can undo it).
@@ -327,7 +347,8 @@ plan change of section 9. The mockup is approved. Depended on by: C5 (views over
 
 ## 5. Measures (instruction.major-feature-refinement-measures)
 
-After C7 ships the dashboard: **M7 Stage C live** -- every outcome-7 attempt refused on the deployed service, read
+After C7 ships the dashboard: **M7 Stage C live** -- every negative case of outcome 7 refused and every positive case accepted on the
+deployed service (the fixtures assert the same), read
 at C7 and on every dashboard change; **action binding** -- every consumed challenge and its journal or labels row
 name the same canonical action, read at C7's drill and by /verify on each dashboard change; **cancel lands** -- M4,
 refused within 60 s, read by the checker at go-live and each gate change; **restore safety** -- in C7's drill, no
@@ -428,6 +449,18 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
 | 8 | gap | Per-action authorization-record table (3.1) |
 | 9 | gap | Permitted token and label exposures stated (outcomes 4, 9); late mint response dropped |
 | 10 | gap | Both renew branches complete (section 9); mockup approved, lost-phone copy as a provisional pick |
+
+## 12. Codex r3 findings and answers
+
+| # | Class | Answer |
+|---|---|---|
+| 1 | fix-now | Fence table: close `maint_flow < F`, re-close `maint_flow <= F`, reopen `maint_flow = F AND generation <> T`; done/superseded read-back; old re-close plus old reopen argued and tested |
+| 2 | fix-now | `reopening` phase refuses every action until the fenced reopen is read back; no entry can commit between claim and physical reopen; outcome 6's promise unchanged |
+| 3 | fix-now | Success read only from the guard and a named one-row completion effect (enrollment: the passkey insert); cleanup never read; lost acknowledgement resolved by reading the claim back; tests with zero and several voided challenges |
+| 4 | fix-now | Emergency stop confirms the run finished and no newer Cloudflare deployment exists before declaring the cutoff; C7 drill adds a submitted deployment |
+| 5 | gap | Outcome 9 separates label and token rules; token only in outcome 4's permitted exposures |
+| 6 | gap | Read-back: tombstone present and link absent or revoked |
+| 7 | gap | Measures: negatives refused and positives accepted |
 
 Refined 2026-11-28 against share-links@06afbd9 (main), studio-os@7bb5402 (main), plan spec/share-links-plan-v5@159919e,
 front-desk@528b285 (patterns only), mockup v2 (scratch copy, 2026-11-28).
