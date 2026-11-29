@@ -180,6 +180,20 @@ const REFUSALS = {
   'a comparison holding a raw NUL byte': () => { const c = [m3(), m2];
     const raw = JSON.stringify({ status: 'ahead', total_commits: 2, commits: c.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) }).replace('"ahead"', '"ah\u0000ead"');
     return [c, { compare: Buffer.from(raw) }]; },
+  // Codex full review r4: jq keeps only the last of two members with the same name, so a duplicate (or an escaped
+  // equivalent name) must be refused before jq reads the answer. Raw bytes again: JSON.stringify cannot repeat a name.
+  'a pull request with two mergers (the agent, then Ben)': () => { const x = m3({ merger: AGENT });
+    const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${AGENT}"}`, `"merged_by":{"login":"${AGENT}"},"merged_by":{"login":"${BEN}"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a pull request whose merger is first a list, then Ben': () => { const x = m3();
+    const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${BEN}"}`, `"merged_by":[],"merged_by":{"login":"${BEN}"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a second merger under an escaped equivalent name': () => { const x = m3({ merger: AGENT });
+    const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${AGENT}"}`, `"merged_by":{"login":"${AGENT}"},"merged\\u005fby":{"login":"${BEN}"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a review that both requests changes and approves': () => { const x = m3({ reviews: [{ user: { login: BEN }, state: 'CHANGES_REQUESTED', commit_id: id(103) }] });
+    const raw = JSON.stringify(x.reviews).replace('"state":"CHANGES_REQUESTED"', '"state":"CHANGES_REQUESTED","state":"APPROVED"');
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3/reviews?per_page=100`]: Buffer.from(raw) } }]; },
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
   'the pull request targets another branch': () => [[m3({ baseRef: 'dev' }), m2]],

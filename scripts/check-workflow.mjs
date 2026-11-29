@@ -31,9 +31,13 @@ const GATE_LINES = [
   'set -euo pipefail', OWNER,
   // The lines that make the gate refuse, including the type and exact-format checks on every API answer it reads
   // (Codex on the live workflow e0452e3 and the full reviews r1-r3 of build/c3b1-workflow-2, 2026-11-29),
-  // and the refusal of a raw NUL byte before an answer reaches a shell variable (r3).
+  // the refusal of a raw NUL byte before an answer reaches a shell variable (r3), and of repeated member names (r4).
   "  curl -fsS --max-time 20 -H \"Authorization: Bearer $GH_TOKEN\" -H \"Accept: application/vnd.github+json\" -o \"$f\" \"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1\" || { rm -f \"$f\"; exit 1; }",
   "  [ \"$(tr -d '\\000' <\"$f\" | wc -c)\" = \"$(wc -c <\"$f\")\" ] || { rm -f \"$f\"; echo \"approval gate: a GitHub answer holds a NUL byte\" >&2; exit 1; }",
+  "unique='import json, sys",
+  "    if len({k for k, _ in p}) != len(p): sys.exit(1)",
+  "json.loads(sys.stdin.buffer.read(), object_pairs_hook=pairs)'",
+  "  python3 -I -S -c \"$unique\" <\"$f\" || { rm -f \"$f\"; echo \"approval gate: a GitHub answer is not one JSON value with unique member names\" >&2; exit 1; }",
   "test \"$(jq -r 'type == \"object\" and (.status | type) == \"string\" and (.total_commits | type) == \"number\" and (.commits | type) == \"array\" and all(.commits[]; type == \"object\" and (.sha | type) == \"string\" and (.sha | test(\"\\\\A[0-9a-f]{40}\\\\z\")) and (.parents | type) == \"array\" and all(.parents[]; type == \"object\" and (.sha | type) == \"string\" and (.sha | test(\"\\\\A[0-9a-f]{40}\\\\z\"))))' <<<\"$chain\")\" = true || fail \"the comparison since the anchor has an unexpected shape\"",
   "test \"$(jq -r '.status == \"ahead\"' <<<\"$chain\")\" = true || fail \"main is not a descendant of the anchor $anchor\"",
   "while [ \"$c\" != \"$anchor\" ]; do",
