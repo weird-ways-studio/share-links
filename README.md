@@ -35,6 +35,12 @@ Plan: epic ac2d3da0, `studio-os/docs/specifications/beat-em-share/PLAN-ac2d3da0.
   and the two workflow copies, pins the package files by hash, and writes the inert Wrangler configs itself.
   `scripts/check-workflow.mjs` is the c-box regression check; `scripts/verify-merge.mjs` is the independent
   verifier's anonymous record of each merge. GitHub settings and Ben's steps: `docs/GITHUB-SETTINGS.md`.
+- `scripts/publish.mjs`, `scripts/publish/` -- card C6a (Brain task 23eaed7e): the release publisher's first part.
+  `freeze <app> <version>` copies the app's output directory from the commit its pushed tag `share/<app>/<version>`
+  names (never the working tree) into the c-box frozen store, records the version's identity in a never-pruned
+  ledger, and runs the eligibility check (`scripts/publish/eligible.mjs`: a usefulness check and tripwire for plan
+  2.10, not a security control). Nothing is uploaded; the writer is C6. Config and state live outside the repository.
+  Refinement: branch `refine/c6`, `docs/reviews/C6-refine-design.md`.
 - `src/inert.mjs` -- card C2: the inert Worker both Workers run until C7.
 - `scripts/history-scan.mjs` (`npm run scan-history -- refs/heads/main refs/heads/c2`) -- card C2: fails on any
   personal identity, email, secret, denied studio identifier or id shape in everything a push of those refs
