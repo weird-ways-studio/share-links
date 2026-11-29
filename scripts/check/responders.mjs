@@ -6,7 +6,7 @@
 // answer that names the refusal counts; transport errors, server errors and validation errors are unproven.
 // Settings (repository, numbers, Cloudflare ids) come from the caller, never from this file.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { stepsOf, LIVE } from '../check-workflow.mjs';
@@ -448,7 +448,7 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
 // or App slug: why an agent cannot use it }. Every list is read to its end; an inspection that could not run, or a
 // list that did not end within the bound, leaves INV unproven unless `inventory` (a dated list Ben read from org settings;
 // card change 2026-11-29) stands in for the refused part, added to what GitHub did return.
-export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, inventory, exists = existsSync, read = (p) => readFileSync(p, 'utf8'),
+export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, inventory, exists = existsSync, realpath = realpathSync, read = (p) => readFileSync(p, 'utf8'),
   run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME: home } }), journal = () => {} }) {
   let lostInv = false;
   const obs = client({ fetch: journaled(f, journal, () => { lostInv = true; }), base: GH, auth: token });
@@ -481,6 +481,9 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     if (helpers.status === 0) {
       const values = helpers.stdout.split('\n').filter((l) => l.trim()).map((l) => { const i = l.indexOf(' '); return i < 0 ? '' : l.slice(i + 1).trim(); });
       if (values.some((v) => v !== '' && v !== wrapper)) found.push('a git credential helper other than the studio gh wrapper is configured');
+      // The wrapper path must really be the studio wrapper (fable r6): resolve it, never trust the name.
+      let target = null; try { target = realpath(`${home}/.local/bin/gh`); } catch { target = null; }
+      if (values.includes(wrapper) && target !== `${home}/studio/studio-os/scripts/gh`) found.push('the gh credential helper path is not the studio wrapper');
     } else if (helpers.status !== 1) return { github: 'inspection failed: git config' };
     // The real gh binary: the `gh` first on PATH is the studio wrapper, which logs in with the agents' token itself.
     const gh = run('/usr/bin/gh', ['auth', 'status']);

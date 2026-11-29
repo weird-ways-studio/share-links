@@ -685,7 +685,7 @@ test('INV: the studio gh wrapper as credential helper is the agents’ own token
   const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
   const wrap = '!/h/.local/bin/gh auth git-credential';
   const calls = [];
-  const inv = (helperOut) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false,
+  const inv = (helperOut) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, realpath: () => '/h/studio/studio-os/scripts/gh',
     run: (c, a) => { calls.push(c); return c === 'git' ? (helperOut ? { status: 0, stdout: helperOut } : { status: 1, stdout: '' }) : { status: 1, stdout: '', stderr: 'You are not logged into any GitHub hosts.' }; } })();
   const ok1 = await inv(`credential.https://github.com.helper \ncredential.https://github.com.helper ${wrap}\ncredential.https://gist.github.com.helper ${wrap}\n`);
   assert.equal(ok1.gate, 'held', JSON.stringify(ok1.findings));
@@ -693,4 +693,14 @@ test('INV: the studio gh wrapper as credential helper is the agents’ own token
   const other = await inv(`credential.https://github.com.helper ${wrap}\ncredential.helper store\n`);
   assert.equal(other.gate, 'not-held'); assert.ok(!JSON.stringify(other.findings).includes('store'), 'helper values never appear in findings');
   assert.equal((await inv(`credential.https://github.com.helper ${wrap} --extra\n`)).gate, 'not-held'); // exact match only
+});
+
+test('INV: the wrapper helper counts only while ~/.local/bin/gh really resolves to studio-os scripts/gh', async () => {
+  const routes = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 0, installations: [] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, [{ login: 'ben' }]] };
+  const wrap = '!/h/.local/bin/gh auth git-credential';
+  const inv = (realpath) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why: { ben: 'b' }, exists: () => false, realpath,
+    run: (c) => (c === 'git' ? { status: 0, stdout: `credential.https://github.com.helper ${wrap}\n` } : { status: 1, stdout: '', stderr: 'not logged in' }) })();
+  assert.equal((await inv(() => '/h/studio/studio-os/scripts/gh')).gate, 'held');
+  assert.equal((await inv(() => '/tmp/evil-helper')).gate, 'not-held');
+  assert.equal((await inv(() => { throw new Error('ENOENT'); })).gate, 'not-held');
 });
