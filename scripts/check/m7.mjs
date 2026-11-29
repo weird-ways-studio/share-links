@@ -158,12 +158,15 @@ export function summarize(stage, results, stopped, token) {
 }
 
 // Phased runs (coordinator, 2026-11-29): each phase runs only its rows; the merged verdict counts every generated row
-// exactly once across the phases. A row no phase ran is "not run"; a row in more than one phase is unproven (it cannot
-// be told which result stands); any phase that stopped keeps the merged verdict stopped.
+// exactly once across the phases. A row no phase ran is "not run"; a 'not run' entry yields to a real result from
+// another phase; two real results are unproven (it cannot be told which stands); any phase that stopped keeps the merged
+// verdict stopped.
 export function mergeResults(stage, phases, stoppedList = [], token) {
   const roster = stage === 'B' ? STAGE_B : STAGE_A;
   const results = roster.map((a) => {
-    const hits = phases.flatMap((rs) => rs.filter((r) => r.id === a.id));
+    // A 'not run' entry (busy group, no authority, a stopped phase) yields to a real result from another phase.
+    const all = phases.flatMap((rs) => rs.filter((r) => r.id === a.id)), ran = all.filter((r) => r.gate !== 'not run');
+    const hits = ran.length ? ran : all.slice(0, 1);
     if (a.kind === 'excluded') return hits[0] ?? { id: a.id, label: a.label, github: 'not attempted', gate: 'excluded' };
     if (hits.length === 1) return hits[0];
     if (!hits.length) return { id: a.id, label: a.label, github: 'not run', gate: 'not run', why: 'not in any phase' };

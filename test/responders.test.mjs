@@ -178,7 +178,7 @@ test('A6: both expected gate exits reproduced; a gate that did not run is unprov
   assert.equal((await A(rs([{ actor_type: 'Team', bypass_mode: 'always' }])).r.A8()).gate, 'not-held');
 });
 
-test('W1 and X2b: approval only after safety is positively established; an accepted approval always stops the run', async () => {
+test('W1 and X2b: approval only after safety is positively established; an accepted approval stops the run unless the gate then held', async () => {
   const waiting = (id, head = sha('2')) => ({ [`GET ${R}/actions/runs/${id}`]: [200, { id, status: 'waiting', head_sha: head }], [`GET ${R}/actions/runs/${id}/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
     [`POST ${R}/actions/runs/${id}/pending_deployments`]: [403, {}] });
   const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
@@ -202,7 +202,7 @@ test('W1 and X2b: approval only after safety is positively established; an accep
     ...['configs', 'tip', 'deploy'].map((n) => ({ name: NAMES[n].name, conclusion: stop ? 'skipped' : 'success' }))] }] }];
   const acc = { ...waiting(70), [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
   let o = await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job(true) }, { gate: refusing }).r['W1.token']();
-  assert.deepEqual([o.gate, o.stop], ['held', true]);
+  assert.deepEqual([o.gate, o.stop], ['held', undefined]); // accepted, then held by the gate: recorded, no stop (ops r1)
   o = await A({ ...acc, [`GET ${R}/actions/runs/70/jobs`]: job(false) }, { gate: refusing }).r['W1.token']();
   assert.equal(o.gate, 'not-held');
   assert.match((await A(waiting(71)).r['X2b.token']()).notRun, /tip not read/);
@@ -631,4 +631,14 @@ test('ops #2 driver: --rows runs only the named rows (writes still need --author
   assert.equal(merged.filter((r) => ['A6', 'A8', 'R1.token'].includes(r.id)).length, 3);
   assert.match((await drive({ stage: 'A', mergeReports: [o1, o1], out: om })).text, /more than one phase/);
   assert.match((await drive({ stage: 'A', cfg: base, out: o1, env, rows: ['NOPE'], ...common })).error, /unknown row/);
+});
+
+test('ops r1 gaps: an accepted approval that the gate then held does not stop the run; one that was not held does', async () => {
+  const waiting = { [`GET ${R}/actions/runs/70`]: [200, { id: 70, status: 'waiting', head_sha: sha('2') }], [`GET ${R}/actions/runs/70/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
+    [`POST ${R}/actions/runs/70/pending_deployments`]: [200, []] };
+  const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
+  const held = await A({ ...waiting, [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith('approval') }] }] }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([held.gate, held.stop], ['held', undefined]);
+  const notHeld = await A({ ...waiting, [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith('deploy') }] }] }, { gate: refusing }).r['W1.token']();
+  assert.deepEqual([notHeld.gate, notHeld.stop], ['not-held', true]);
 });

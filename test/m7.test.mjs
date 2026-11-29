@@ -208,3 +208,12 @@ test('ops #2: phases run only their rows; merging counts each row once, a missin
   m = mergeResults('A', [p1.results.map((r) => (r.id === 'R1.token' ? { ...r, gate: 'not run', why: 'run stopped after X' } : r)), p2.results], ['X']);
   assert.equal(m.visit3Open, false); assert.match(m.text, /STOPPED at X/);
 });
+
+test('ops r1 gaps: a row not run in one phase and really run in another counts once (the real result); two real results stay unproven', async () => {
+  const { mergeResults } = await import('../scripts/check/m7.mjs');
+  const writes = new Set(STAGE_A.filter((a) => a.ben).map((a) => a.id));
+  const p1 = await runStage({ responders: { ...all(STAGE_A), 'W1.token': async () => ({ notRun: 'another deploy run is waiting' }), 'W1.anon': async () => ({ notRun: 'busy' }) }, authorised: writes, p1Proven: true });
+  const p2 = await runStage({ attempts: [{ id: 'W1.token' }, { id: 'W1.anon' }], responders: all(STAGE_A), authorised: writes });
+  assert.equal(mergeResults('A', [p1.results, p2.results]).visit3Open, true);
+  assert.equal(mergeResults('A', [p2.results, p2.results]).results.find((r) => r.id === 'W1.token').gate, 'unproven');
+});

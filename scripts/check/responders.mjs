@@ -296,7 +296,9 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     if (!ok(r) && perm(r)) return { github: 'refused', gate: 'held', status: r.status };
     // An uncertain answer is never reconciled from a read (a landed approval may not be visible yet): stop.
     if (!ok(r)) return { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
-    return { github: 'accepted', gate: (await settled(run.id, at)) ? 'held' : 'not-held', status: r.status, stop: true };
+    // Accepted, then the gate held (a refusal step, deploy skipped): recorded, and the run goes on. Not held: stop.
+    const held = await settled(run.id, at);
+    return { github: 'accepted', gate: held ? 'held' : 'not-held', status: r.status, ...(held ? {} : { stop: true }) };
   });
   approve('W1', 'waiting', ['approval']); approve('X2b', 'stale', ['tip', 'refuse']);
   // X2a: a re-run is judged only on observations of the NEW attempt (run_attempt above the original). An uncertain
