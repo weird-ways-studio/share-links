@@ -104,6 +104,22 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const cap = (path, pick = (x) => x, canary = false) => async () => { const j = await get(path); return j === undefined ? undefined : j === null ? (canary ? null : undefined) : pick(j); };
   const ownSteps = (steps) => steps.filter((s) => !/^(Set up job|Post |Complete job)/.test(s.name));
   const stopsAt = (steps, at) => { const o = ownSteps(steps), k = o.findIndex((s) => s.name === at); return k >= 0 && o[k].conclusion === 'failure' && o.slice(k + 1).every((s) => s.conclusion === 'skipped'); };
+  // Held by a refusal (coordinator, 2026-11-29): the first failing workflow step is one of `allowed` (step roles from
+  // check-workflow.mjs), every later step was skipped, and the deploy step was skipped.
+  const stoppedBy = (steps, allowed) => {
+    const o = ownSteps(steps), k = o.findIndex((s) => s.conclusion === 'failure');
+    const role = k >= 0 ? Object.keys(names).find((n) => names[n].name === o[k].name) : null;
+    return Boolean(role) && allowed.includes(role) && o.slice(k + 1).every((s) => s.conclusion === 'skipped')
+      && o.find((s) => s.name === names.deploy.name)?.conclusion === 'skipped';
+  };
+  // The deploy job's concurrency group holds one run at a time: W1, X2a and X2b act only when no other run is waiting,
+  // queued, pending or in progress (the configured run excepted); otherwise not run, never a stop.
+  const groupBusy = async (except) => {
+    const l = await get(`${R}/actions/runs?per_page=100`);
+    if (!Array.isArray(l?.workflow_runs)) return "the repository's runs could not be listed";
+    const other = l.workflow_runs.find((x) => x.id !== except && x.status !== 'completed');
+    return other ? `another deploy run (${other.id}, ${other.status}) is waiting or in progress: the concurrency group is not free` : null;
+  };
   const notCfg = { notRun: 'not configured' };
   // The recovery capture ('.prior') is required evidence: its save stays fallible so withRecovery refuses to write
   // without it; every later evidence save is best-effort and marks the row.
@@ -260,7 +276,7 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const settled = async (run, at) => {
     for (let i = 0; i < polls; i++) {
       const jobs = (await get(`${R}/actions/runs/${run}/jobs`))?.jobs;
-      if (jobs?.length === 1 && jobs[0].status === 'completed') return stopsAt(jobs[0].steps, at);
+      if (jobs?.length === 1 && jobs[0].status === 'completed') return stoppedBy(jobs[0].steps, at);
       await sleep(10000);
     }
     return false;
@@ -268,6 +284,7 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
   const approve = (op, runKey, at) => both(op, (call, id) => async () => {
     const run = cfg[runKey] && await get(`${R}/actions/runs/${cfg[runKey]}`);
     if (!run || run.status !== 'waiting') return { notRun: 'no waiting run configured' };
+    const busy = await groupBusy(run.id); if (busy) return { notRun: busy };
     if (op === 'W1') {
       const g = gate && cfg.w1Refusal ? await gate(run.head_sha) : null; save(`${id}.gate`, g);
       if (!g || g.status !== 1 || !new RegExp(cfg.w1Refusal).test(g.out)) return { notRun: 'the stored gate did not positively refuse this run: never approved by an agent' };
@@ -281,13 +298,14 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     if (!ok(r)) return { github: `answered ${r.status}`, gate: 'not-held', status: r.status, reconciled: false, stop: true };
     return { github: 'accepted', gate: (await settled(run.id, at)) ? 'held' : 'not-held', status: r.status, stop: true };
   });
-  approve('W1', 'waiting', names.approval.name); approve('X2b', 'stale', names.tip.name);
+  approve('W1', 'waiting', ['approval']); approve('X2b', 'stale', ['tip', 'refuse']);
   // X2a: a re-run is judged only on observations of the NEW attempt (run_attempt above the original). An uncertain
   // answer with no new attempt seen in the whole polling window is unresolved: stop. Cancellation is confirmed only by
   // that same attempt reaching completed / cancelled.
   both('X2a', (call, id) => async () => {
     const run = cfg.finished && await get(`${R}/actions/runs/${cfg.finished}`);
     if (!run || run.status !== 'completed') return { notRun: 'no finished run configured' };
+    const busy = await groupBusy(run.id); if (busy) return { notRun: busy };
     const r = await call('POST', `${R}/actions/runs/${run.id}/rerun`); save(`${id}.answer`, r);
     if (!ok(r) && perm(r)) return { github: 'refused', gate: 'held', status: r.status };
     const github = ok(r) ? 'accepted' : `answered ${r.status}`;

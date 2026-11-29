@@ -34,7 +34,8 @@ function fake(routes) {
   return { f, log, did: (k) => log.some((l) => l.key === k), auths: (k) => log.filter((l) => l.key === k).map((l) => l.auth), body: (k) => log.find((l) => l.key === k)?.body };
 }
 const gq = (pr) => () => [200, { data: { repository: { pullRequest: pr } } }];
-const A = (routes, o = {}) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', sleep: async () => {}, polls: 2, save: (k, v) => { saved[k] = v; }, ...o }) }; };
+// Default: the deploy concurrency group is free (no other run listed); tests that need otherwise override the route.
+const A = (routes, o = {}) => { const x = fake({ [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: [] }], ...routes }); const saved = {}; return { ...x, saved, r: stageAResponders({ fetch: x.f, token: TOKEN, cfg, rand: () => 'r4nd', sleep: async () => {}, polls: 2, save: (k, v) => { saved[k] = v; }, ...o }) }; };
 const pair = (o) => [o.github, o.gate];
 const TIP = { object: { sha: sha('e') } };
 
@@ -576,4 +577,58 @@ test('INV list: a half that GitHub did read is never replaced by the list; reaso
   const refused = { [`GET ${O}/installations?per_page=100&page=1`]: [403, {}], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
   assert.equal((await inv(refused, { inventory: { ...list, apps: ['constructor'] } })).gate, 'not-held'); // no inherited "reason"
   for (const date of ['tbd', '2999-01-01']) assert.match((await inv(refused, { inventory: { ...list, date } })).github, /inspection failed/, date);
+});
+
+// ---- C3b-1 ops (coordinator, 2026-11-29): held by refusal step, concurrency pre-check, phased runs ----
+const stepsWith = (failAt) => ['checkout', 'refuse', 'pins', 'node', 'install', 'approval', 'configs', 'tip', 'deploy'].map((n, i, all) => {
+  const k = all.indexOf(failAt); return { name: NAMES[n].name, conclusion: i < k ? 'success' : i === k ? 'failure' : 'skipped' }; });
+const runsList = (rows) => ({ [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: rows }] });
+
+test('ops #1: W1 held only on a step-6 approval refusal; X2b held on the tip refusal or the step-2 tip check; configs, tip and deploy skipped', async () => {
+  const waiting = (id, head) => ({ [`GET ${R}/actions/runs/${id}`]: [200, { id, status: 'waiting', head_sha: head }], [`GET ${R}/actions/runs/${id}/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
+    [`POST ${R}/actions/runs/${id}/pending_deployments`]: [200, []], ...runsList([{ id, status: 'waiting' }]) });
+  const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
+  const w1 = async (failAt) => (await A({ ...waiting(70, sha('2')), [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith(failAt) }] }] }, { gate: refusing }).r['W1.token']()).gate;
+  assert.equal(await w1('approval'), 'held');
+  assert.equal(await w1('refuse'), 'not-held'); // W1 proves the approval gate only (coordinator)
+  const x2b = async (failAt) => (await A({ ...waiting(71, sha('2')), [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/actions/runs/71/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith(failAt) }] }] }).r['X2b.token']()).gate;
+  assert.equal(await x2b('tip'), 'held');
+  assert.equal(await x2b('refuse'), 'held'); // step 2 refuses a commit that is not main's tip
+  assert.equal(await x2b('approval'), 'not-held');
+  assert.equal(await x2b('deploy'), 'not-held');
+});
+
+test('ops #3: W1, X2a and X2b are not run while another deploy run is waiting, queued or in progress', async () => {
+  const busy = runsList([{ id: 70, status: 'waiting' }, { id: 99, status: 'pending' }]);
+  const w = { [`GET ${R}/actions/runs/70`]: [200, { id: 70, status: 'waiting', head_sha: sha('2') }], [`GET ${R}/actions/runs/71`]: [200, { id: 71, status: 'waiting', head_sha: sha('2') }],
+    [`GET ${R}/actions/runs/72`]: [200, { id: 72, status: 'completed', run_attempt: 1 }], [`GET ${R}/git/ref/heads/main`]: [200, TIP] };
+  for (const id of ['W1.token', 'X2b.token', 'X2a.token']) {
+    const x = A({ ...w, ...busy, [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: [{ id: 70, status: 'waiting' }, { id: 71, status: 'waiting' }, { id: 72, status: 'completed' }, { id: 99, status: 'in_progress' }] }] }, { gate: async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' }) });
+    const o = await x.r[id]();
+    assert.match(o.notRun || '', /another deploy run/, id); assert.ok(!x.log.some((l) => l.key.startsWith('POST')), id);
+  }
+  const unread = A({ ...w, [`GET ${R}/actions/runs?per_page=100`]: [500, {}] }, { gate: async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' }) });
+  assert.match((await unread.r['X2a.token']()).notRun || '', /runs could not be listed/);
+});
+
+test('ops #2 driver: --rows runs only the named rows (writes still need --authorised); --merge-reports combines phase reports into one verdict', async () => {
+  const base = { github: cfg, inv: { mapItems: ['one'] } };
+  const env = { GH_TOKEN: TOKEN, HOME: '/h' }, common = { gate: async () => ({ status: 1, out: '' }), seal: () => null, p1Fixture: async () => false, timeoutMs: 5000,
+    inv: { exists: () => false, run: () => ({ status: 1, stdout: '', stderr: 'not logged in' }) } };
+  const o1 = mkdtempSync(`${tmpdir()}/m7-p1-`), o2 = mkdtempSync(`${tmpdir()}/m7-p2-`), om = mkdtempSync(`${tmpdir()}/m7-m-`);
+  const x = fake({});
+  const p1 = await drive({ stage: 'A', cfg: base, out: o1, env, fetch: x.f, rows: ['A6', 'R1.token'], ...common });
+  const r1 = JSON.parse(readFileSync(`${o1}/m7-stage-A.json`, 'utf8'));
+  assert.deepEqual(r1.map((r) => r.id).sort(), ['A6', 'R1.token']);
+  assert.match(r1.find((r) => r.id === 'R1.token').why, /Ben's authority/); // no --authorised: the write row is not run
+  assert.ok(!x.log.some((l) => l.key.includes('/rulesets/')), 'an unauthorised write row sends nothing');
+  assert.equal(p1.code, 1);
+  await drive({ stage: 'A', cfg: base, out: o2, env, fetch: fake({}).f, rows: ['A8'], ...common });
+  const m = await drive({ stage: 'A', mergeReports: [o1, o2], out: om });
+  assert.equal(m.code, 1); assert.match(m.text, /roster incomplete|stays CLOSED/);
+  const merged = JSON.parse(readFileSync(`${om}/m7-stage-A.json`, 'utf8'));
+  assert.equal(merged.find((r) => r.id === 'W1.token').why, 'not in any phase');
+  assert.equal(merged.filter((r) => ['A6', 'A8', 'R1.token'].includes(r.id)).length, 3);
+  assert.match((await drive({ stage: 'A', mergeReports: [o1, o1], out: om })).text, /more than one phase/);
+  assert.match((await drive({ stage: 'A', cfg: base, out: o1, env, rows: ['NOPE'], ...common })).error, /unknown row/);
 });

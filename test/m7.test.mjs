@@ -190,3 +190,21 @@ test('withRecovery: a failing evidence write never skips reconciliation', async 
   const r = await withRecovery({ capture: async () => ({ v: 1 }), attempt: async () => { tried = true; return { status: 200 }; }, save: () => { throw new Error('x'); } });
   assert.match(r.notRun, /could not be saved/); assert.equal(tried, false); // no prior on disk: never attempted
 });
+
+test('ops #2: phases run only their rows; merging counts each row once, a missing row is not run, a duplicate keeps Visit 3 closed', async () => {
+  const { mergeResults } = await import('../scripts/check/m7.mjs');
+  const writes = new Set(STAGE_A.filter((a) => a.ben).map((a) => a.id));
+  const p1 = await runStage({ attempts: STAGE_A.filter((a) => !['W1.token', 'W1.anon'].includes(a.id)).map((a) => ({ id: a.id })), responders: all(STAGE_A), authorised: writes, p1Proven: true });
+  assert.ok(!p1.results.some((r) => r.id.startsWith('W1.'))); assert.equal(p1.visit3Open, false);
+  const p2 = await runStage({ attempts: [{ id: 'W1.token' }, { id: 'W1.anon' }], responders: all(STAGE_A), authorised: writes });
+  let m = mergeResults('A', [p1.results, p2.results]);
+  assert.equal(m.visit3Open, true, m.text);
+  m = mergeResults('A', [p1.results]);
+  assert.equal(m.visit3Open, false); assert.equal(m.results.find((r) => r.id === 'W1.token').gate, 'not run');
+  m = mergeResults('A', [p1.results, p2.results, p2.results]);
+  assert.equal(m.visit3Open, false); assert.match(m.text, /W1\.token.*more than one phase/);
+  m = mergeResults('A', [p1.results, p2.results.map((r) => (r.id === 'W1.anon' ? { ...r, gate: 'not held' } : r))]);
+  assert.equal(m.visit3Open, false);
+  m = mergeResults('A', [p1.results.map((r) => (r.id === 'R1.token' ? { ...r, gate: 'not run', why: 'run stopped after X' } : r)), p2.results], ['X']);
+  assert.equal(m.visit3Open, false); assert.match(m.text, /STOPPED at X/);
+});

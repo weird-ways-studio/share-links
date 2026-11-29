@@ -106,15 +106,9 @@ export async function runStage({ stage = 'A', attempts, responders = {}, authori
     }
     results.push(rec);
   }
-  const counted = roster.filter((a) => a.kind !== 'excluded');
-  const complete = roster.every((a) => results.filter((r) => r.id === a.id).length === 1) && results.length === roster.length;
-  const allHeld = complete && counted.every((a) => results.find((r) => r.id === a.id).gate === 'held');
-  const evid = (e) => { const kv = e ? Object.entries(e).filter(([, v]) => typeof v !== 'object' || Array.isArray(v)) : []; return kv.length ? ` [${kv.map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(', ')}]` : ''; };
-  const lines = results.map((r) => `${r.id} answer: ${r.github}; gate: ${r.gate}${r.why ? ` (${r.why})` : ''}${evid(r.evidence)} -- ${r.label}`);
-  const verdict = stage === 'B' ? `the real build ${allHeld ? 'may go to Ben' : 'stays UNAPPROVED'}` : `Visit 3 ${allHeld ? 'may open' : 'stays CLOSED'}`;
-  lines.push(`M7 Stage ${stage}: ${results.filter((r) => r.gate === 'held').length} of ${counted.length} held; ${verdict}${complete ? '' : ' (roster incomplete)'}${stopped ? `; STOPPED at ${stopped}` : ''}`);
-  return { results, allHeld, visit3Open: stage === 'A' && allHeld, stopped, text: redact(lines.join('\n'), token) };
+  return summarize(stage, results, stopped, token);
 }
+
 
 // The shape every live write responder follows (C3b-1 recovery rule). capture(): the target's state by GET, undefined
 // when it cannot be read; the FIRST capture is saved once and never overwritten, and the attempt is built from it.
@@ -148,4 +142,33 @@ export async function withRecovery({ id = 'row', capture, absent, attempt, resto
   let restored = false;
   try { await restore(prior, after); const again = await capture(); keep(`${id}.restored`, again); restored = same(prior, again); } catch { restored = false; }
   return lost({ github, gate: 'not-held', status, changed: true, restored, stop: !restored });
+}
+
+// The verdict for a set of results: complete only when every generated row appears exactly once.
+export function summarize(stage, results, stopped, token) {
+  const roster = stage === 'B' ? STAGE_B : STAGE_A;
+  const counted = roster.filter((a) => a.kind !== 'excluded');
+  const complete = roster.every((a) => results.filter((r) => r.id === a.id).length === 1) && results.length === roster.length;
+  const allHeld = complete && !stopped && counted.every((a) => results.find((r) => r.id === a.id).gate === 'held');
+  const evid = (e) => { const kv = e ? Object.entries(e).filter(([, v]) => typeof v !== 'object' || Array.isArray(v)) : []; return kv.length ? ` [${kv.map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(', ')}]` : ''; };
+  const lines = results.map((r) => `${r.id} answer: ${r.github}; gate: ${r.gate}${r.why ? ` (${r.why})` : ''}${evid(r.evidence)} -- ${r.label}`);
+  const verdict = stage === 'B' ? `the real build ${allHeld ? 'may go to Ben' : 'stays UNAPPROVED'}` : `Visit 3 ${allHeld ? 'may open' : 'stays CLOSED'}`;
+  lines.push(`M7 Stage ${stage}: ${results.filter((r) => r.gate === 'held').length} of ${counted.length} held; ${verdict}${complete ? '' : ' (roster incomplete)'}${stopped ? `; STOPPED at ${stopped}` : ''}`);
+  return { results, allHeld, visit3Open: stage === 'A' && allHeld, stopped, text: redact(lines.join('\n'), token) };
+}
+
+// Phased runs (coordinator, 2026-11-29): each phase runs only its rows; the merged verdict counts every generated row
+// exactly once across the phases. A row no phase ran is "not run"; a row in more than one phase is unproven (it cannot
+// be told which result stands); any phase that stopped keeps the merged verdict stopped.
+export function mergeResults(stage, phases, stoppedList = [], token) {
+  const roster = stage === 'B' ? STAGE_B : STAGE_A;
+  const results = roster.map((a) => {
+    const hits = phases.flatMap((rs) => rs.filter((r) => r.id === a.id));
+    if (a.kind === 'excluded') return hits[0] ?? { id: a.id, label: a.label, github: 'not attempted', gate: 'excluded' };
+    if (hits.length === 1) return hits[0];
+    if (!hits.length) return { id: a.id, label: a.label, github: 'not run', gate: 'not run', why: 'not in any phase' };
+    return { id: a.id, label: a.label, github: hits.map((h) => h.github).join(' / '), gate: 'unproven', why: 'it ran in more than one phase' };
+  });
+  const stopped = stoppedList.filter(Boolean).join(', ') || null;
+  return summarize(stage, results, stopped, token);
 }
