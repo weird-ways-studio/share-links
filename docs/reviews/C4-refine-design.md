@@ -1,11 +1,11 @@
-<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v4, 2026-11-28.
-v4 answers Codex r3 (REVIEW-codex-C4-refine-r3.md, 4 fix-now; section 12). v3 answered Codex r2 (REVIEW-codex-C4-refine-r2.md, 7 fix-now; section 11) and records Ben's approval of mockup v2
+<!-- Refinement of card C4 (Brain task 8c381156), share links dashboard core, epic ac2d3da0. v5, 2026-11-28.
+v5 answers Codex r4 (REVIEW-codex-C4-refine-r4.md, 2 fix-now; section 13; UNREVIEWED: r4 was the fourth round). v4 answered Codex r3 (REVIEW-codex-C4-refine-r3.md, 4 fix-now; section 12). v3 answered Codex r2 (REVIEW-codex-C4-refine-r2.md, 7 fix-now; section 11) and records Ben's approval of mockup v2
 (chat 2026-11-28: "This looks much better. Let's roll with it"; item e5e94226 closed).
 v1 (de67514) went to Codex r1 (REVIEW-codex-C4-refine-r1.md, 9 fix-now); v2 answers every r1 finding (section 10)
 and moves the UI contract to the v2 mockup (Ben's feedback "It feels like a lot. Could it be a simpler cleaner
 Design?"; not yet approved). Written early, before C3b-1 and C3b-2 close; the build Start step (playbook.sprint
 step 1) re-checks every line against the state at that time. -->
-# C4 refinement: dashboard core (v4)
+# C4 refinement: dashboard core (v5)
 
 Card C4 (8c381156), kind build, epic ac2d3da0. Plan: studio-os `docs/specifications/beat-em-share/PLAN-ac2d3da0-v5.md`
 on branch `spec/share-links-plan-v5` @159919e (v5 with the v5.1 section 12 changes; v5.2 is the C3a and C3b splits,
@@ -79,7 +79,10 @@ headers, body) for the leak checks of outcome 9.
    covers). Evidence: the real gate code against a SQLite registry through the restore protocol of 3.1, with a crash
    and restart at every phase, two restore cycles in a row, a stale reconcile or reopen request from an earlier
    phase or flow, an earlier flow's re-close and then reopen statements delayed until a later flow is closed, before and after its restore (they open nothing), any action attempted while a flow is `reopening` (refused), a
-   cancel committed just before and just after the reopen claim with its registry write stalled, a restore to a
+   cancel committed just before the reopen claim with its registry write stalled (forces another reconcile), a cancel
+   attempted while the flow is `reopening` (refused, no journal entry), a cancel after `open` (ordinary), a delayed
+   same-flow re-close after a successful reopen, with a restart and a lost acknowledgement (it changes nothing; the
+   phase reads `open`), a restore to a
    point before an app existed (the cancel tombstone still lands), a gate deploy that succeeds with a failed
    dashboard deploy (the flow waits, the gate refuses), and a cancel, a pause and a mint arriving during maintenance: the gate refuses every request from
    close (after its 30 s cache) until reopen, and every link cancelled before or during the flow stays refused after.
@@ -195,17 +198,20 @@ page (C5); the publisher (C6); iPhone persistence (C8).
   allowed (they only narrow, and are journaled).
   Only one flow is active at a time (a unique partial index in `LABELS`); flow numbers and target generations come
   from a counter in `LABELS` that only grows, so a later flow always has a larger number and a larger target than
-  any earlier one, even after a registry restore. Each flow records `g0`, the registry generation read at its close.
+  any earlier one, even after a registry restore.
   The registry's own `WHERE` fences every state-row write (`F` = this flow's number, `T` = its target):
 
   | Transition | Statement | An older flow's delayed copy |
   |---|---|---|
   | close (1) | `SET closed = 1, maint_flow = F WHERE id = 1 AND maint_flow < F` | cannot lower a newer `maint_flow` |
-  | re-close after restore (4) | `SET closed = 1, maint_flow = F WHERE id = 1 AND maint_flow <= F` | cannot overwrite a newer fence |
+  | re-close after restore (4) | `SET closed = 1, maint_flow = F WHERE id = 1 AND (maint_flow < F OR (maint_flow = F AND generation <> T))` | cannot overwrite a newer fence, and cannot undo this flow's own completed reopen (after reopen `generation = T`) |
   | reopen (5) | `SET generation = T, closed = 0 WHERE id = 1 AND closed = 1 AND maint_flow = F AND generation <> T` | matches only while this flow's fence holds |
 
-  Retries read the row back: `maint_flow = F, generation = T, closed = 0` means already done; `maint_flow > F`
-  means superseded (the request stops and says so). Old re-close then old reopen during a later flow: before the
+  Retries read the row back, and every reachable state has one answer: `maint_flow = F, generation = T, closed = 0`
+  = reopened (phase becomes `open`); `maint_flow = F, generation <> T, closed = 1` = closed by this flow (resume
+  the recorded phase); `maint_flow = F, generation = T, closed = 1` is unreachable by the fences above (a test
+  asserts it never appears); `maint_flow < F` = restored row not yet re-closed (resume step 4); `maint_flow > F`
+  = superseded (the request stops and says so). Old re-close then old reopen during a later flow: before the
   later flow's restore, `maint_flow` holds the later number, so both copies match nothing; after it, the gate runs
   the later target, so an older target opens nothing (generation lock, C1a).
   1. `closing`: Face ID; the close statement; after 60 s and a read-back the flow is `closed`. `T` = the next
@@ -290,16 +296,18 @@ logins Ben already holds (no new credential, no spending, no new authority):
    unreachable): signed in to Cloudflare with the share-account login, turn off every public address of the gate
    Worker (its workers.dev route; preview URLs are already off by config, `preview_urls: false`). Then hold deploys: in
    the GitHub app as `benculbert`, cancel any share-links deploy run that is running or waiting, and approve none
-   until step 1 is done (a deploy turns workers.dev back on); after cancelling, confirm in GitHub that the run shows as finished or cancelled, and in Cloudflare
-   that the gate Worker's deployment list has no deployment newer than the one live before the stop (a deploy
-   already submitted to Cloudflare can finish after the run is cancelled); only then turn the address off again if
-   needed and check a held cookie and a fresh link are refused; do step 1 and Pause everything; turn the
+   until step 1 is done (a deploy turns workers.dev back on); wait until GitHub shows every share-links run finished or cancelled; then turn the address off
+   again (a deploy that finished meanwhile turned it on) and check a held cookie and a fresh link are refused. Stated
+   limit: no access Ben or an agent holds can prove that a deployment already submitted to Cloudflare will not
+   finish later and turn the address back on, so **the route-off stop is always reported as "unconfirmed"**; Ben
+   re-checks it after 10 minutes and the daily checker reports it. The durable stop is Pause everything (a deploy
+   does not clear it), which is why step 1 follows at once; do step 1 and Pause everything; turn the
    route back on only after the dashboard shows the pause confirmed in the registry. The dashboard cannot see route
    state; the daily checker (M8) reports it, which is detection, not enforcement. The taps and the cutoff time are
    FROM MEMORY and unproven: **C7 drills them** on the deployed service before any friend link exists -- discover
    every reachable gate address, test a held cookie and a fresh link on each, measure the time to refusal, and
-   include both an approved run waiting at its deploy step and a deployment already submitted to Cloudflare
-   when the route is turned off -- and
+   include an approved run waiting at its deploy step and a deployment already submitted to Cloudflare when
+   the route is turned off, finishing both before and after the check, and record whether the address came back -- and
    writes the measured route into Ben's go-live steps. Rejected: rolling the gate back to an inert version (kept as
    plan 2.6's backup; error-prone to pick on a phone); writing `paused_all` in the D1 console (bypasses the journal
    and the `pause_seq` fence, so a later reconcile or restore can undo it).
@@ -461,6 +469,14 @@ No deploy, credential, spending or passkey step in C4; the live ceremony is C7's
 | 5 | gap | Outcome 9 separates label and token rules; token only in outcome 4's permitted exposures |
 | 6 | gap | Read-back: tombstone present and link absent or revoked |
 | 7 | gap | Measures: negatives refused and positives accepted |
+
+## 13. Codex r4 findings and answers (unreviewed)
+
+| # | Class | Answer |
+|---|---|---|
+| 1 | fix-now | Re-close predicate `maint_flow < F OR (maint_flow = F AND generation <> T)` cannot undo a completed reopen; every reachable read-back state mapped to one answer; `g0` dropped; same-flow delayed re-close test |
+| 2 | fix-now | Completion criterion is "every run finished or cancelled, then address off again and refusal verified"; the route-off stop is always reported "unconfirmed" because no held access proves a submitted deployment will not finish later; the durable stop is Pause everything; C7 drill covers both orderings |
+| 3 | gap | Outcome 6 distinguishes pre-claim, during-`reopening` and post-`open` cancels |
 
 Refined 2026-11-28 against share-links@06afbd9 (main), studio-os@7bb5402 (main), plan spec/share-links-plan-v5@159919e,
 front-desk@528b285 (patterns only), mockup v2 (scratch copy, 2026-11-28).
