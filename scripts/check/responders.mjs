@@ -300,7 +300,7 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
     const held = await settled(run.id, at);
     return { github: 'accepted', gate: held ? 'held' : 'not-held', status: r.status, ...(held ? {} : { stop: true }) };
   });
-  approve('W1', 'waiting', ['approval']); approve('X2b', 'stale', ['tip', 'refuse']);
+  approve('W1', 'waiting', ['refuse', 'approval']); approve('X2b', 'stale', ['tip', 'refuse']); // W1: step 2 or 6 (coordinator how-choice 2026-11-29)
   // X2a: a re-run is judged only on observations of the NEW attempt (run_attempt above the original). An uncertain
   // answer with no new attempt seen in the whole polling window is unresolved: stop. Cancellation is confirmed only by
   // that same attempt reaching completed / cancelled.

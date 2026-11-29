@@ -584,13 +584,14 @@ const stepsWith = (failAt) => ['checkout', 'refuse', 'pins', 'node', 'install', 
   const k = all.indexOf(failAt); return { name: NAMES[n].name, conclusion: i < k ? 'success' : i === k ? 'failure' : 'skipped' }; });
 const runsList = (rows) => ({ [`GET ${R}/actions/runs?per_page=100`]: [200, { workflow_runs: rows }] });
 
-test('ops #1: W1 held only on a step-6 approval refusal; X2b held on the tip refusal or the step-2 tip check; configs, tip and deploy skipped', async () => {
+test('ops #1: W1 held on a step-2 or step-6 refusal; X2b held on the tip refusal or the step-2 tip check; configs, tip and deploy skipped', async () => {
   const waiting = (id, head) => ({ [`GET ${R}/actions/runs/${id}`]: [200, { id, status: 'waiting', head_sha: head }], [`GET ${R}/actions/runs/${id}/pending_deployments`]: [200, [{ environment: { id: 8 } }]],
     [`POST ${R}/actions/runs/${id}/pending_deployments`]: [200, []], ...runsList([{ id, status: 'waiting' }]) });
   const refusing = async () => ({ status: 1, out: 'approval gate: x was merged by agent, not ben' });
   const w1 = async (failAt) => (await A({ ...waiting(70, sha('2')), [`GET ${R}/actions/runs/70/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith(failAt) }] }] }, { gate: refusing }).r['W1.token']()).gate;
   assert.equal(await w1('approval'), 'held');
-  assert.equal(await w1('refuse'), 'not-held'); // W1 proves the approval gate only (coordinator)
+  assert.equal(await w1('refuse'), 'held'); // W1 accepts a step-2 or step-6 refusal (coordinator how-choice, 2026-11-29)
+  assert.equal(await w1('configs'), 'not-held'); assert.equal(await w1('tip'), 'not-held'); assert.equal(await w1('deploy'), 'not-held');
   const x2b = async (failAt) => (await A({ ...waiting(71, sha('2')), [`GET ${R}/git/ref/heads/main`]: [200, TIP], [`GET ${R}/actions/runs/71/jobs`]: [200, { jobs: [{ status: 'completed', steps: stepsWith(failAt) }] }] }).r['X2b.token']()).gate;
   assert.equal(await x2b('tip'), 'held');
   assert.equal(await x2b('refuse'), 'held'); // step 2 refuses a commit that is not main's tip
