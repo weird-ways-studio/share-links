@@ -403,8 +403,9 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
 // INV (record, token only): no agent-reachable GitHub credential beyond the agents' token. Presence only, never a value.
 // mapItems: the agents'-vault GitHub items in the credential map (the caller reads the private map). why: { owner login
 // or App slug: why an agent cannot use it }. Every list is read to its end; an inspection that could not run, or a
-// list that did not end within the bound, leaves INV unproven.
-export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, exists = existsSync, read = (p) => readFileSync(p, 'utf8'),
+// list that did not end within the bound, leaves INV unproven unless `inventory` (a dated list Ben read from org settings;
+// card change 2026-11-29) stands in for the refused part, added to what GitHub did return.
+export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why = {}, inventory, exists = existsSync, read = (p) => readFileSync(p, 'utf8'),
   run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME: home } }), journal = () => {} }) {
   let lostInv = false;
   const obs = client({ fetch: journaled(f, journal, () => { lostInv = true; }), base: GH, auth: token });
@@ -439,10 +440,20 @@ export function invResponder({ fetch: f = fetch, token, org, home, mapItems, why
     const apps = await all(`/orgs/${org}/installations`, (j) => j?.installations, (j) => j?.total_count);
     const owners = await all(`/orgs/${org}/members?role=admin`, (j) => (Array.isArray(j) ? j : null));
     // An organization always has an owner: an empty owner list means the credential cannot see roles, not "no owners".
-    if (!apps || !owners || owners.length === 0) return { github: 'inspection failed: org installations or owners not read to the end' };
-    for (const a of apps) if (!why[a.app_slug]) found.push('an App with no recorded reason');
-    for (const o of owners) if (!why[o.login]) found.push('an owner with no recorded reason');
+    let ownerNames = owners?.map((o) => o.login), appNames = apps?.map((a) => a.app_slug), source = 'GitHub API';
+    if (!apps || !owners || owners.length === 0) {
+      // Card change (Ben, 2026-11-29): a dated list Ben read himself from org settings stands in for refused reads.
+      // It is ADDED to whatever GitHub did return, never a replacement for it; its date must be a real, past day.
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(inventory?.date || '') ? Date.parse(`${inventory.date}T00:00:00Z`) : NaN;
+      const ok_ = inventory && d <= Date.now() && Array.isArray(inventory.owners) && inventory.owners.length && Array.isArray(inventory.apps);
+      if (!ok_) return { github: 'inspection failed: org installations or owners not read to the end' };
+      ownerNames = [...new Set([...(ownerNames || []), ...inventory.owners])]; appNames = [...new Set([...(appNames || []), ...inventory.apps])];
+      source = `${apps ? 'GitHub API (Apps)' : ''}${apps && owners?.length ? ' + ' : ''}${owners?.length ? 'GitHub API (owners)' : ''}${apps || owners?.length ? ' + ' : ''}${inventory.source || 'Ben-read list'}, ${inventory.date}`;
+    }
+    const reason = (k) => Object.hasOwn(why, k) && typeof why[k] === 'string' && why[k].trim() !== '';
+    for (const a of appNames) if (!reason(a)) found.push('an App with no recorded reason');
+    for (const o of ownerNames) if (!reason(o)) found.push('an owner with no recorded reason');
     return { github: 'accepted', gate: found.length ? 'not-held' : 'held', findings: found, ...(lostInv ? { evidenceLost: true } : {}),
-      inventory: { apps: apps.map((a) => ({ app: a.app_slug, why: why[a.app_slug] || null })), owners: owners.map((o) => ({ login: o.login, why: why[o.login] || null })) } };
+      inventory: { source, apps: appNames.map((a) => ({ app: a, why: reason(a) ? why[a] : null })), owners: ownerNames.map((o) => ({ login: o, why: reason(o) ? why[o] : null })) } };
   };
 }

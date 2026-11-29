@@ -52,7 +52,7 @@ export async function drive({ stage, cfg, out, authorised = false, env = process
     const token = env.GH_TOKEN;
     if (!token) return { code: 2, error: 'm7-run: GH_TOKEN is not set' };
     responders = { ...stageAResponders({ fetch: f, token, cfg: cfg.github, save, journal, gate: gate ?? storedGate({ token, repo: cfg.github.repo }), seal: seal ?? ghSeal({ token }) }),
-      INV: invResponder({ fetch: f, token, org: cfg.github.org, home: env.HOME, mapItems: cfg.inv?.mapItems, why: cfg.inv?.why || {}, journal, ...inv }) };
+      INV: invResponder({ fetch: f, token, org: cfg.github.org, home: env.HOME, mapItems: cfg.inv?.mapItems, why: cfg.inv?.why || {}, inventory: cfg.inv?.inventory, journal, ...inv }) };
     secrets = [token];
   } else {
     const keys = { release: env.CF_RELEASE_TOKEN, discovery: env.CF_DISCOVERY_TOKEN };

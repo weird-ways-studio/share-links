@@ -551,3 +551,29 @@ test('INV: an empty owner list is an incomplete read (an organization always has
     run: (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' }) })();
   assert.match(r.github, /inspection failed/); assert.notEqual(r.gate, 'held');
 });
+
+test('INV: when the org reads are refused, a dated list Ben read himself stands in (card change, Ben 2026-11-29); every entry still needs a reason', async () => {
+  const refused = { [`GET ${O}/installations?per_page=100&page=1`]: [403, {}], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' });
+  const list = { date: '2026-11-29', source: "Ben's screenshots of org settings", owners: ['ben', 'agent'], apps: ['Desk', 'Headcount'] };
+  const why = { ben: 'Ben', agent: 'studio account', Desk: 'sealed vault', Headcount: 'nightly headcount' };
+  const inv = (o) => invResponder({ fetch: fake(refused).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why, exists: () => false, run: clean, ...o })();
+  const r = await inv({ inventory: list });
+  assert.equal(r.gate, 'held'); assert.equal(r.inventory.source, "Ben's screenshots of org settings, 2026-11-29");
+  assert.equal((await inv({ inventory: { ...list, apps: [...list.apps, 'Unknown App'] } })).gate, 'not-held'); // an entry with no reason
+  assert.match((await inv({ inventory: { ...list, date: '' } })).github, /inspection failed/); // undated: not evidence
+  assert.match((await inv({ inventory: { ...list, owners: [] } })).github, /inspection failed/);
+  assert.match((await inv({})).github, /inspection failed/); // no list: unchanged
+});
+
+test('INV list: a half that GitHub did read is never replaced by the list; reasons are own entries; the date must be a real past date', async () => {
+  const clean = (c) => ({ status: 1, stdout: '', stderr: c === 'gh' ? 'not logged in' : '' });
+  const list = { date: '2026-11-29', source: 'Ben', owners: ['ben'], apps: ['Desk'] };
+  const why = { ben: 'Ben', Desk: 'vault' };
+  const partial = { [`GET ${O}/installations?per_page=100&page=1`]: [200, { total_count: 1, installations: [{ app_slug: 'Sneaky' }] }], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
+  const inv = (routes, o) => invResponder({ fetch: fake(routes).f, token: TOKEN, org: 'o', home: '/h', mapItems: ['one'], why, exists: () => false, run: clean, inventory: list, ...o })();
+  assert.equal((await inv(partial)).gate, 'not-held'); // the App GitHub listed has no reason, whatever the list says
+  const refused = { [`GET ${O}/installations?per_page=100&page=1`]: [403, {}], [`GET ${O}/members?role=admin&per_page=100&page=1`]: [200, []] };
+  assert.equal((await inv(refused, { inventory: { ...list, apps: ['constructor'] } })).gate, 'not-held'); // no inherited "reason"
+  for (const date of ['tbd', '2999-01-01']) assert.match((await inv(refused, { inventory: { ...list, date } })).github, /inspection failed/, date);
+});
