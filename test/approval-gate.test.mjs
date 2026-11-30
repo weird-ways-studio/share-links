@@ -44,17 +44,19 @@ function api(chain, o = {}) {
     status: chain.length ? 'ahead' : 'identical', total_commits: o.total ?? chain.length,
     commits: chain.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) };
   for (const m of chain) {
-    byPath[`/repos/${REPO}/commits/${m.sha}/pulls`] = m.pulls ?? [m.pr];
+    byPath[`/repos/${REPO}/commits/${m.sha}/pulls?per_page=100`] = m.pulls ?? [m.pr];
+    byPath[`/repos/${REPO}/commits/${m.sha}/pulls`] = m.pulls ?? [m.pr]; // the stored (live) workflow's older request
     byPath[`/repos/${REPO}/pulls/${m.pr.number}`] = m.pr;
     byPath[`/repos/${REPO}/pulls/${m.pr.number}/reviews?per_page=100`] = m.reviews;
     byPath[`/repos/${REPO}/compare/${m.parents[0]}...${m.sha}`] = { files: m.files };
-    byPath[`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${m.sha}`] = { sha: REVIEWED };
+    byPath[`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${m.sha}`] = { type: 'file', sha: REVIEWED };
   }
   Object.assign(byPath, o.override || {});
   const seen = [];
   const server = createServer((req, res) => {
     seen.push(req.headers.authorization);
     const body = byPath[req.url];
+    if (Buffer.isBuffer(body)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(body); return; } // raw bytes, not re-encoded
     if (body === undefined || body === 500) { res.writeHead(body === 500 ? 500 : 404); res.end('{}'); return; }
     res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
   });
@@ -99,6 +101,11 @@ test('the first live run\'s path: Ben\'s workflow-only merge, Ben-approved gate 
 });
 
 
+test('a bot review and a hyphenated author login are well-formed and do not block Ben\'s approval', async () => {
+  const r = await gate([m3({ author: 'weird-ways', reviews: [{ user: { login: 'copilot-pull-request-reviewer[bot]' }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]);
+  assert.equal(r.status, 0, r.out);
+});
+
 const REFUSALS = {
   'the tip merged by the agent (PR #3 / a40b5b1)': () => [[merge(3, m2.sha, { author: BEN, merger: AGENT, reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
   'the tip merged by the agent, though Ben approved': () => [[m3({ merger: AGENT }), m2]],
@@ -124,7 +131,80 @@ const REFUSALS = {
   'reviews answered as an object (not a list) holding a valid approval': () => [[m3({ reviews: { x: { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) } } }), m2]],
   'an empty object as the whole reviews answer on the workflow-only path': () => [[benWorkflow(3, m2.sha, { reviews: {} }), m2]],
   'an empty review entry on the workflow-only path': () => [[benWorkflow(3, m2.sha, { reviews: [{ user: { login: AGENT }, state: 'APPROVED', commit_id: id(103) }, {}] }), m2]],
+  // Every container the gate reads must be the expected type (Codex on the live workflow, e0452e3, 2026-11-29).
+  'the compare commits answered as an object': () => { const c = [m3(), m2]; return [c, { compare: { status: 'ahead', total_commits: 2,
+    commits: Object.fromEntries(c.map((m, i) => [`k${i}`, { sha: m.sha, parents: m.parents.map((sha) => ({ sha })) }])) } }]; },
+  'a commit whose parents are an object': () => { const c = [m3(), m2]; return [c, { compare: { status: 'ahead', total_commits: 2,
+    commits: c.map((m) => ({ sha: m.sha, parents: Object.fromEntries(m.parents.map((sha, i) => [`p${i}`, { sha }])) })) } }]; },
+  'the pull requests of a commit answered as an object': () => { const x = m3(); return [[{ ...x, pulls: { a: x.pr } }, m2]]; },
+  'the pull request answered as a list': () => { const x = m3(); return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: [x.pr] } }]; },
+  'the changed files answered as an object (workflow-only path)': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/compare/${m2.sha}...${x.sha}`]: { files: { a: { filename: WF, status: 'modified', sha: REVIEWED } } } } }]; },
+  'the reviewed copy answered as a list (workflow-only path)': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: [{ sha: REVIEWED }] } }]; },
+  // Codex full review r1 (build/c3b1-workflow-2): validate consumed fields before shell extraction.
+  'a merge with a third, empty parent': () => { const x = m3(); return [[x, m2], { compare: { status: 'ahead', total_commits: 2,
+    commits: [{ sha: x.sha, parents: [...x.parents, ''].map((sha) => ({ sha })) }, { sha: m2.sha, parents: m2.parents.map((sha) => ({ sha })) }] } }]; },
+  'one parent holding two hashes in one string': () => { const x = m3(); return [[x, m2], { compare: { status: 'ahead', total_commits: 2,
+    commits: [{ sha: x.sha, parents: [{ sha: x.parents.join(' ') }] }, { sha: m2.sha, parents: m2.parents.map((sha) => ({ sha })) }] } }]; },
+  'an empty record among the pull requests of a commit': () => { const x = m3(); return [[{ ...x, pulls: [{}, x.pr] }, m2]]; },
+  'a pull request number given as a string': () => { const x = m3(); return [[{ ...x, pulls: [{ ...x.pr, number: '3' }] }, m2]]; },
+  'a merger login with a trailing newline': () => [[m3({ merger: `${BEN}\n` }), m2]],
+  'a workflow-only change whose file and copy ids are not hashes': () => { const x = benWorkflow(3, m2.sha, { files: [{ filename: WF, status: 'modified', sha: 'not-a-sha' }] });
+    return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { sha: 'not-a-sha' } } }]; },
+  'a review in an unknown state': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'WEIRD', commit_id: id(103) }] }), m2]],
+  'a review whose commit id is not a hash': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED', commit_id: 'x' }] }), m2]],
+  // Codex full review r2: exact whole-string hash checks (no trailing newline), status and file type checked in jq,
+  // association records fully validated, and a saturated page of associated pull requests refused.
+  'a parent hash with a trailing newline': () => { const x = m3(); return [[x, m2], { compare: { status: 'ahead', total_commits: 2,
+    commits: [{ sha: x.sha, parents: [{ sha: x.parents[0] }, { sha: `${x.parents[1]}\n` }] }, { sha: m2.sha, parents: m2.parents.map((sha) => ({ sha })) }] } }]; },
+  'a reviewed-copy id with a trailing newline': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { type: 'file', sha: `${REVIEWED}\n` } } }]; },
+  'a review commit id with a trailing newline': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED', commit_id: `${id(103)}\n` }] }), m2]],
+  'a comparison status with a trailing newline': () => [[m3(), m2], { compare: { status: 'ahead\n', total_commits: 2, commits: [m3(), m2].map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) } }],
+  'an associated pull request without a merge commit field': () => { const x = m3(); return [[{ ...x, pulls: [{ number: 99 }, x.pr] }, m2]]; },
+  'an associated pull request with a malformed merge commit': () => { const x = m3(); return [[{ ...x, pulls: [{ number: 99, merge_commit_sha: 'not-a-sha' }, x.pr] }, m2]]; },
+  'a full page of associated pull requests (may be truncated)': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, ...Array.from({ length: 99 }, (_, i) => ({ number: 200 + i, merge_commit_sha: null }))] }, m2]]; },
+  'the reviewed copy is not a file': () => { const x = benWorkflow(3, m2.sha); return [[x, m2], { override: { [`/repos/${REPO}/contents/deploy/workflow/deploy.yml?ref=${x.sha}`]: { type: 'dir', sha: REVIEWED } } }]; },
   'a review with no commit id': () => [[m3({ reviews: [{ user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }, { user: { login: AGENT }, state: 'COMMENTED' }] }), m2]],
+  // Pre-r3 (Codex full review r2, noted): every login the gate prints or compares has GitHub's login format.
+  'a pull request author login with a newline and a workflow command': () => [[m3({ author: `${AGENT}\n::warning::x` }), m2]],
+  'a pull request author login that is empty': () => [[m3({ author: '' }), m2]],
+  'a review by an empty login': () => [[m3({ reviews: [{ user: { login: '' }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
+  'a review by a login with a control character': () => [[m3({ reviews: [{ user: { login: `${AGENT}\u0007` }, state: 'COMMENTED', commit_id: id(103) }, { user: { login: BEN }, state: 'APPROVED', commit_id: id(103) }] }), m2]],
+  // Codex full review r3: bash command substitution drops raw NUL bytes, so they must be refused before an answer
+  // reaches a variable. These answers are sent as raw bytes; JSON.stringify alone would escape the NUL.
+  'a merger login holding a raw NUL byte (bencul<NUL>bert)': () => { const x = m3({ merger: AGENT });
+    const raw = JSON.stringify({ ...x.pr, merged_by: { login: 'benculXbert' } }).replace('benculXbert', 'bencul\u0000bert');
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a pull request head hash holding a raw NUL byte': () => { const x = m3();
+    const raw = JSON.stringify(x.pr).replace(`"sha":"${id(103)}"`, `"sha":"${id(103).slice(0, 20)}\u0000${id(103).slice(20)}"`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a comparison holding a raw NUL byte': () => { const c = [m3(), m2];
+    const raw = JSON.stringify({ status: 'ahead', total_commits: 2, commits: c.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) }).replace('"ahead"', '"ah\u0000ead"');
+    return [c, { compare: Buffer.from(raw) }]; },
+  // Codex full review r4: jq keeps only the last of two members with the same name, so a duplicate (or an escaped
+  // equivalent name) must be refused before jq reads the answer. Raw bytes again: JSON.stringify cannot repeat a name.
+  'a pull request with two mergers (the agent, then Ben)': () => { const x = m3({ merger: AGENT });
+    const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${AGENT}"}`, `"merged_by":{"login":"${AGENT}"},"merged_by":{"login":"${BEN}"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a pull request whose merger is first a list, then Ben': () => { const x = m3();
+    const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${BEN}"}`, `"merged_by":[],"merged_by":{"login":"${BEN}"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a second merger under an escaped equivalent name': () => { const x = m3({ merger: AGENT });
+    const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${AGENT}"}`, `"merged_by":{"login":"${AGENT}"},"merged\\u005fby":{"login":"${BEN}"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'a review that both requests changes and approves': () => { const x = m3({ reviews: [{ user: { login: BEN }, state: 'CHANGES_REQUESTED', commit_id: id(103) }] });
+    const raw = JSON.stringify(x.reviews).replace('"state":"CHANGES_REQUESTED"', '"state":"CHANGES_REQUESTED","state":"APPROVED"');
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3/reviews?per_page=100`]: Buffer.from(raw) } }]; },
+  // Hardening with r4's fix (these were already refused further on; now refused at the first read): an answer that is
+  // not strict JSON -- NaN, Infinity, a lone surrogate, two values -- never reaches jq.
+  'a comparison whose total is NaN': () => { const c = [m3(), m2];
+    const raw = JSON.stringify({ status: 'ahead', total_commits: 2, commits: c.map((m) => ({ sha: m.sha, parents: m.parents.map((sha) => ({ sha })) })) }).replace('"total_commits":2', '"total_commits":NaN');
+    return [c, { compare: Buffer.from(raw) }]; },
+  'a pull request number of Infinity': () => { const x = m3(); const raw = JSON.stringify([x.pr]).replace('"number":3', '"number":Infinity');
+    return [[x, m2], { override: { [`/repos/${REPO}/commits/${x.sha}/pulls?per_page=100`]: Buffer.from(raw) } }]; },
+  'a merger login with a lone surrogate': () => { const x = m3(); const raw = JSON.stringify(x.pr).replace(`"merged_by":{"login":"${BEN}"}`, `"merged_by":{"login":"${BEN}\\ud800"}`);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
+  'two JSON values in one answer': () => { const x = m3(); const raw = JSON.stringify(x.pr) + JSON.stringify(x.pr);
+    return [[x, m2], { override: { [`/repos/${REPO}/pulls/3`]: Buffer.from(raw) } }]; },
   'two pull requests claim the merge': () => { const x = m3(); return [[{ ...x, pulls: [x.pr, x.pr] }, m2]]; },
   'the pull request is not merged': () => [[m3({ merged: false }), m2]],
   'the pull request targets another branch': () => [[m3({ baseRef: 'dev' }), m2]],

@@ -109,8 +109,10 @@ Codex must report a fix-now finding if any of these does not hold for `deploy.ym
 5. It refuses unless `package.json` and `package-lock.json` have the sha256 values written in the workflow.
 6. Install is `npm ci --ignore-scripts`. No step runs a repository script, a repository config, or a file the
    checkout did not allow.
-7. Both Wrangler configs are written by the workflow itself, from environment variables whose shapes are checked
-   first, without printing them.
+7. Both Wrangler configs are written by the workflow itself, from inputs whose shapes are checked first, without
+   printing them. Every identifier input (the account id, the dashboard Worker's name, and any later id such as a D1
+   database id) is read from an environment secret, which GitHub masks in the public run log; only the gate's public
+   name may be an environment variable.
 8. After install and before the Wrangler configs are written (so it runs even with no variables set), an approval
    gate step (the only run step that may use the workflow token, `github.token`, read only; the pinned checkout gets the read-only default token and does not persist it) refuses unless: `main` at `github.sha` descends from the one 40-character anchor written in the step; every
    first-parent commit from `github.sha` back to the anchor is a two-parent merge of exactly one merged pull request
@@ -120,8 +122,10 @@ Codex must report a fix-now finding if any of these does not hold for `deploy.ym
    `benculbert` and changes only `.github/workflows/deploy.yml` to the blob of `deploy/workflow/deploy.yml` at that
    merge. Any API error, unexpected shape, a pull request with 100 or more reviews, or too-long history refuses.
    The tip check then runs again immediately before the key is used.
-9. `secrets.` appears in exactly one step, the last; that step refuses an empty key, then runs `wrangler deploy`
-   for each Worker tagged with the commit id. No secret is echoed, written to a file, or passed to any other step.
+9. The deploy key (`secrets.CLOUDFLARE_API_TOKEN`) appears in exactly one step, the last; that step refuses an empty
+   key, then runs `wrangler deploy` for each Worker tagged with the commit id. The only other secrets are the
+   identifier inputs of criterion 7, read only by the configs step. No secret is echoed, written to a file other than
+   the generated Wrangler configs, or passed to any other step.
 10. Nothing else: no other trigger (`pull_request_target`, `workflow_run`, `workflow_dispatch`), no other job, no
     download outside the pinned actions and the npm registry. Other network use is allowed only for: the read of
     `main`'s current tip from GitHub in the two tip checks (criteria 4 and 8, e.g. `git ls-remote` of
