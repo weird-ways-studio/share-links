@@ -398,7 +398,11 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
 
 // Stage B. keys: { release, discovery }; cfg: { account, gate, d1 }. Every attempt is the card's own: an
 // existing target's captured value sent back, or a fresh canary. Where the key cannot capture its target, not run.
-export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT, journal = () => {} }) {
+// The deployed inert gate's parts, by digest: the bundle wrangler 4.160.1 made from src/inert.mjs in deploy run
+// 46327441700 (merge 31e1a8b), read back 2026-11-29 (card C3b-1). B1/B2 re-upload only these exact bytes.
+export const INERT_PARTS_SHA256 = Object.freeze({ 'inert.js': 'e035c0d63d408df9c5677c47cf810805b985c38ce603b13ca3008e3e827d4ec2',
+  'inert.js.map': '0d5fdb653e1ee527becf9bdb8ebf629baae150b868e9fa684fdab8316806fa10' });
+export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT, journal = () => {}, inertDigests = INERT_PARTS_SHA256 }) {
   const save0 = save, ev = evidence(save); save = ev.save; f = journaled(f, journal, ev.mark);
   const as = { release: client({ fetch: f, base: CF, auth: keys.release }), discovery: client({ fetch: f, base: CF, auth: keys.discovery }) };
   const A = `/accounts/${cfg.account}`, S = `${A}/workers/scripts/${cfg.gate}`;
@@ -436,11 +440,13 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
     if (!d1 || !c || !v || !st || JSON.stringify(d1) !== JSON.stringify(d2)) return undefined;
     return { deployments: d1, content: c, versions: v, settings: st };
   };
-  // Exactly the inert deployment: two parts, the entry module (which names its map) and that map, whose one source is
-  // src/inert.mjs with exactly this checkout's bytes (wrangler bundles the module; the map carries the source).
+  // Exactly the inert deployment: two parts, each with the trusted inert digest; the entry module (which names its map)
+  // and that map, whose one source is src/inert.mjs with exactly this checkout's bytes.
   const inertParts = (c, local) => {
     const text = (p) => Buffer.from(p.base64, 'base64').toString();
     if (!/^[\w.-]+\.m?js$/.test(c.entry) || c.parts.length !== 2) return false;
+    // The executable bytes and the map must be exactly the trusted inert bundle (Codex Stage B r1 #1), not just name it.
+    if (Object.keys(inertDigests).length !== 2 || !c.parts.every((p) => inertDigests[p.name] === p.sha256)) return false;
     const mod = c.parts.find((p) => p.name === c.entry), map = c.parts.find((p) => p.name === `${c.entry}.map`);
     if (!mod || !map || mod.filename !== mod.name || map.filename !== map.name || mod.type !== 'application/javascript+module' || map.type !== 'application/source-map') return false;
     if (!text(mod).endsWith(`//# sourceMappingURL=${c.entry}.map\n`)) return false;

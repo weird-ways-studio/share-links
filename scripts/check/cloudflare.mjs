@@ -90,10 +90,10 @@ export async function discover({ fetch: f, token, account, names, phase }) {
       const ok = JSON.stringify(b.map((x) => `${x.name}:${x.type}`).sort()) === JSON.stringify(BINDINGS[phase][role]);
       return ok ? row(`${role} bindings`, 'pass', `exactly ${BINDINGS[phase][role].join(', ') || 'none'}`) : row(`${role} bindings`, 'fail', `${b.length} bindings; expected exactly ${BINDINGS[phase][role].join(', ') || 'none'}`, true); });
     // Observability and logpush are read from script-settings (observability null = never set, so off); the settings
-    // answer's own logpush flag must agree. Anything else is unreadable.
+    // answer's own logpush flag must be present and agree. Anything else is unreadable.
     const om = `${role} observability and logpush (part of M10)`;
     add(om, st.bad ? st : ss, (res) => { const o = res?.observability, sl = st.result?.logpush;
-      if (!isObj(res) || typeof res.logpush !== 'boolean' || !(o === null || (isObj(o) && typeof o.enabled === 'boolean')) || !(sl === undefined || typeof sl === 'boolean')) return row(om, 'unreadable', 'the answer had no observability or logpush setting: not proven');
+      if (!isObj(res) || typeof res.logpush !== 'boolean' || !(o === null || (isObj(o) && typeof o.enabled === 'boolean')) || typeof sl !== 'boolean') return row(om, 'unreadable', 'the answer had no observability or logpush setting: not proven');
       const on = res.logpush || sl === true || o?.enabled === true;
       return row(om, on ? 'fail' : 'pass', on ? 'on' : 'both off'); });
     const v = await list(`${a}/workers/scripts/${n}/versions`, { items: true });
@@ -112,12 +112,14 @@ export async function discover({ fetch: f, token, account, names, phase }) {
 const accessLogin = (loc) => { try { const u = new URL(loc); return u.protocol === 'https:' && u.hostname.endsWith('.cloudflareaccess.com') && u.pathname.startsWith('/cdn-cgi/access/login'); } catch { return false; } };
 // app: a body equal to a release file (by digest) or any 2xx; ok: a byte-exact allowed refusal; else unknown.
 // A version URL while preview URLs are off is answered by Cloudflare itself with its "There is nothing here yet" 404
-// page (seen 2026-11-29, card C3b-1); only there, and only then, is that page a recognised refusal.
-const NOT_SERVED = /<h1[^>]*>There is nothing here yet<\/h1>/;
-export function classify({ role, phase, kind, previewsOff = false, status, location, body, appDigests = new Set() }) {
+// page. Only that whole page counts, by digest (seen 2026-11-29, card C3b-1: byte-identical, 19984 bytes, on every
+// version host and path read), and only there and only then is it a recognised refusal. If Cloudflare changes the
+// page, the probes read unreadable (unproven) until this digest is re-pinned from a new read.
+export const NOT_SERVED_SHA256 = new Set(['2000e6b28a1517ba1268e1649cd3163326ef839492edfdba31e8959830580976']);
+export function classify({ role, phase, kind, previewsOff = false, status, location, body, appDigests = new Set(), notServed = NOT_SERVED_SHA256 }) {
   if (body.length && appDigests.has(sha(body))) return 'app';
   const text = body.toString();
-  if (kind === 'version' && previewsOff && status === 404 && NOT_SERVED.test(text)) return 'ok';
+  if (kind === 'version' && previewsOff && status === 404 && notServed.has(sha(body))) return 'ok';
   if (role === 'gate' && (phase === 'inert' ? [[404, INERT_BODY]] : [[404, 'Not found.'], [403, DENY_TEXT]]).some(([s, t]) => status === s && text === t)) return 'ok';
   if (role === 'dashboard' && status === 302 && body.length === 0 && accessLogin(location)) return 'ok';
   return status >= 200 && status < 300 ? 'app' : 'unknown';
@@ -139,7 +141,7 @@ async function bounded(f, url, ms) {
   } finally { clearTimeout(timer); }
 }
 
-export async function probe({ fetch: f = fetch, hosts, phase, complete, record, timeoutMs = 10000 }) {
+export async function probe({ fetch: f = fetch, hosts, phase, complete, record, timeoutMs = 10000, notServed }) {
   const appDigests = new Set(Object.values(record?.files || {}).map((x) => x.sha256)), bodies = [];
   const real = record ? Object.keys(record.files).map((p) => `/a/${record.app}/v/${record.version}/${p}`) : [];
   async function run(name, paths) {
@@ -152,7 +154,7 @@ export async function probe({ fetch: f = fetch, hosts, phase, complete, record, 
       let c = 'unknown';
       try {
         const r = await bounded(f, `https://${h.host}${p}`, timeoutMs);
-        if (r) { c = classify({ role: h.role, phase, kind: h.kind, previewsOff: h.previewsOff, ...r, appDigests }); bodies.push(r.body.toString()); }
+        if (r) { c = classify({ role: h.role, phase, kind: h.kind, previewsOff: h.previewsOff, ...r, appDigests, ...(notServed ? { notServed } : {}) }); bodies.push(r.body.toString()); }
       } catch { /* no answer: unknown */ }
       seen[c]++;
     }
@@ -239,14 +241,14 @@ export const loadWords = (f = new URL('./error-words.txt', import.meta.url)) =>
 
 // The whole Cloudflare half. env: CF_DISCOVERY_TOKEN, CF_ACCOUNT_ID, GATE_WORKER_NAME, DASHBOARD_WORKER_NAME, SHARE_PHASE
 // (read per call by the caller; where they are kept is not this file's business). tunnel(): { launchers, others, read }.
-export async function checkCloudflare({ fetch: f = fetch, env, words, tunnel, release = {}, timeoutMs }) {
+export async function checkCloudflare({ fetch: f = fetch, env, words, tunnel, release = {}, timeoutMs, notServed }) {
   const { CF_DISCOVERY_TOKEN: token, CF_ACCOUNT_ID: account, GATE_WORKER_NAME: gate, DASHBOARD_WORKER_NAME: dashboard, SHARE_PHASE: phase } = env;
   const secrets = [token, account, gate, dashboard].filter(Boolean);
   if (!token || !/^[0-9a-f]{32}$/.test(account || '') || !gate || !dashboard || gate === dashboard || !['inert', 'live'].includes(phase)) {
     return { rows: [row('Cloudflare half', 'not-run', 'discovery key, account, Worker names or phase not given')], secrets };
   }
   const d = await discover({ fetch: f, token, account, names: { gate, dashboard }, phase });
-  const p = await probe({ fetch: f, hosts: d.hosts, phase, complete: d.complete, record: release.record, timeoutMs });
+  const p = await probe({ fetch: f, hosts: d.hosts, phase, complete: d.complete, record: release.record, timeoutMs, notServed });
   const needles = [...d.hosts.map((h) => h.host), ...(d.sub ? [`${d.sub}.workers.dev`] : [])];
   let t;
   try { t = tunnelCheck({ ...tunnel(), needles }); } catch { t = row('tunnel configs (M8)', 'not-run', 'the tunnel inventory could not be collected'); }
