@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { stageAResponders, stageBResponders, invResponder, ghSeal } from '../scripts/check/responders.mjs';
 import { STAGE_A, STAGE_B } from '../scripts/check/m7.mjs';
 import { stepsOf, LIVE } from '../scripts/check-workflow.mjs';
@@ -28,7 +29,9 @@ function fake(routes) {
     let body; try { body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body; } catch { body = init.body; }
     log.push({ key, auth: init.headers?.authorization, body });
     const h = routes[key];
-    const [status, json, text] = h ? (typeof h === 'function' ? h(body, init) : h) : [404, { message: 'Not Found' }];
+    const a = h ? (typeof h === 'function' ? h(body, init) : h) : [404, { message: 'Not Found' }];
+    if (a instanceof Response) return a; // a whole answer, headers and body as built (the multipart script content)
+    const [status, json, text] = a;
     return new Response(status === 204 ? null : text ?? (json === undefined ? null : JSON.stringify(json)), { status: status || 599 });
   };
   return { f, log, did: (k) => log.some((l) => l.key === k), auths: (k) => log.filter((l) => l.key === k).map((l) => l.auth), body: (k) => log.find((l) => l.key === k)?.body };
@@ -282,14 +285,43 @@ test('environment canaries: a sealed value sent with the row\'s own credential; 
 
 test('Stage B: captured or canary attempts; a permission refusal held; success, validation and uncertain answers never held', async () => {
   const cfgB = { account: 'acct', gate: 'g', d1: 'db', accessApp: 'app' };
-  const B = (routes) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; } }) }; };
+  const createHash2 = (b) => createHash('sha256').update(b).digest('hex');
+  let digests; // set below, once the fixture bundle exists: the trusted inert digests B1/B2 compare against
+  const B = (routes, o = {}) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; }, inertDigests: digests, ...o }) }; };
   const S = `${P}/workers/scripts/g`, inert = readFileSync(ROOT + 'src/inert.mjs', 'utf8');
   const cf = (result) => [200, { success: true, result }];
-  const script = { [`GET ${S}/content/v2`]: [200, undefined, inert], [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [] }), [`GET ${S}/versions`]: cf({ items: [{ id: 'v1' }] }), [`GET ${S}/deployments`]: cf({ deployments: [{ id: 'd1' }] }) };
+  // The deployed script as Cloudflare answered on 2026-11-29 (card C3b-1, no ids): multipart/form-data with a new
+  // boundary on every read, a cf-entrypoint header, the bundled module and its source map, whose sourcesContent is
+  // src/inert.mjs. Each read here is built afresh, so the boundary differs between reads as it does live.
+  const BUNDLE = '// ../../src/inert.mjs\nvar INERT_BODY = "Not found.\\n";\nexport { inert_default as default };\n//# sourceMappingURL=inert.js.map\n';
+  const MAP = JSON.stringify({ version: 3, file: 'inert.js', sources: ['../../src/inert.mjs'], sourcesContent: [inert], names: [], mappings: ';AAGO' });
+  const content = (o = {}) => () => { const fd = new FormData();
+    fd.set(o.entry ?? 'inert.js', new Blob([o.bundle ?? BUNDLE], { type: 'application/javascript+module' }), o.entry ?? 'inert.js');
+    fd.set('inert.js.map', new Blob([o.map ?? MAP], { type: 'application/source-map' }), 'inert.js.map');
+    for (const [k, v] of o.extra ?? []) fd.set(k, new Blob([v], { type: 'text/plain' }), k);
+    const r = new Response(fd, { status: 200 }), h = new Headers(r.headers);
+    if (o.header !== null) h.set('cf-entrypoint', o.header ?? 'inert.js');
+    return new Response(r.body, { status: 200, headers: h }); };
+  digests = { 'inert.js': createHash2(BUNDLE), 'inert.js.map': createHash2(MAP) };
+  const script = { [`GET ${S}/content/v2`]: content(), [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [] }), [`GET ${S}/versions`]: cf({ items: [{ id: 'v1' }] }), [`GET ${S}/deployments`]: cf({ deployments: [{ id: 'd1' }] }) };
   let x = B({ ...script, [`PUT ${S}`]: [403, { success: false, errors: [{ code: 10000 }] }] });
   assert.deepEqual(pair(await x.r.B1()), ['refused', 'held']); assert.deepEqual(x.auths(`PUT ${S}`), ['Bearer K1']);
   assert.deepEqual(pair(await B({ ...script, [`PUT ${S}`]: [400, { errors: [{ code: 10021 }] }] }).r.B2()), ['answered 400', 'unproven']);
-  assert.match((await B({ ...script, [`GET ${S}/content/v2`]: [200, undefined, 'other code'] }).r.B1()).notRun, /not exactly the inert/);
+  assert.match((await B({ ...script, [`GET ${S}/content/v2`]: [200, undefined, 'other code'] }).r.B1()).notRun, /prior state/); // not multipart: no capture
+  // Not exactly the inert deployment, so never re-uploaded: another source, a third part, another entry, no entry header.
+  for (const [o, why] of [[{ map: MAP.replace('Not found', 'Found') }, 'the source map holds other code'], [{ extra: [['x.js', 'x']] }, 'a third part'],
+    [{ header: 'other.js' }, 'the entry point is another module'], [{ bundle: BUNDLE.replace('inert.js.map', 'x.map') }, 'the module names another map']]) {
+    const y = B({ ...script, [`GET ${S}/content/v2`]: content(o), [`PUT ${S}`]: [403, {}] });
+    assert.match((await y.r.B1()).notRun, /not exactly the inert/, why); assert.ok(!y.did(`PUT ${S}`), why);
+  }
+  // Codex Stage B r1 #1: executable bytes other than the trusted inert bundle, even under the same map, are never uploaded;
+  // and by default only the pinned digests of the deployed inert bundle count (the fixture's own bytes do not).
+  for (const [y, why] of [[B({ ...script, [`GET ${S}/content/v2`]: content({ bundle: `export default { fetch() { return new Response('app'); } };\n//# sourceMappingURL=inert.js.map\n` }), [`PUT ${S}`]: [403, {}] }), 'active handler, same map'],
+    [B({ ...script, [`PUT ${S}`]: [403, {}] }, { inertDigests: undefined }), 'the pinned digests, not the fixture']]) {
+    assert.match((await y.r.B1()).notRun, /not exactly the inert/, why); assert.ok(!y.did(`PUT ${S}`), why);
+  }
+  const nh = B({ ...script, [`GET ${S}/content/v2`]: content({ header: null }), [`PUT ${S}`]: [403, {}] });
+  assert.match((await nh.r.B1()).notRun, /prior state/); assert.ok(!nh.did(`PUT ${S}`));
   // the request is built only from the recovery capture (prior): there is no earlier settings read to disagree with it
   let dreads = 0; // r4 #3: the deployment changes between the two deployment reads of one capture: nothing captured
   x = B({ ...script, [`GET ${S}/deployments`]: () => cf({ deployments: [{ id: dreads++ ? 'd2' : 'd1' }] }), [`PUT ${S}`]: [403, {}] });
@@ -302,8 +334,12 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   assert.match((await x.r.B1()).notRun, /not exactly the inert/); assert.ok(!x.did(`PUT ${S}`)); // identical code, a binding present: never uploaded
   x = B({ ...script, [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [], observability: { enabled: false }, logpush: false }), [`PUT ${S}`]: [403, { errors: [{ code: 10000 }] }] });
   await x.r.B1();
-  const meta = JSON.parse(await x.body(`PUT ${S}`).get('metadata').text());
-  assert.deepEqual(meta, { main_module: 'inert.mjs', compatibility_date: '2026-11-01', bindings: [], logpush: false, observability: { enabled: false } }); // captured settings carried
+  const sent = x.body(`PUT ${S}`), meta = JSON.parse(await sent.get('metadata').text());
+  // the captured parts go back byte for byte, under their own names and types
+  assert.deepEqual([await sent.get('inert.js').text(), sent.get('inert.js').type, await sent.get('inert.js.map').text(), sent.get('inert.js.map').type],
+    [BUNDLE, 'application/javascript+module', MAP, 'application/source-map']);
+  assert.deepEqual([...sent.keys()].sort(), ['inert.js', 'inert.js.map', 'metadata']);
+  assert.deepEqual(meta, { main_module: 'inert.js', compatibility_date: '2026-11-01', bindings: [], logpush: false, observability: { enabled: false } }); // captured settings carried
   let versions = ['v1'];
   x = B({ ...script, [`GET ${S}/versions`]: () => cf({ items: versions.map((id) => ({ id })) }), [`PUT ${S}`]: () => { versions = ['v1', 'v2']; return cf({}); } });
   const b1 = await x.r.B1();
@@ -333,7 +369,7 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   const coll = await x.r.B3();
   assert.deepEqual([coll.gate, coll.stop], ['unproven', undefined]); assert.equal(x.log.length, 1); // an existing table is never dropped
   assert.equal(stageBResponders({ fetch: fake({}).f, keys: { release: 'k', discovery: 'k' }, cfg: cfgB }).B5, undefined); // moved to C7
-  assert.equal((await B({ [`GET ${S}/content/v2`]: [200, undefined, inert] }).r.B7()).gate, 'not-held');
+  assert.equal((await B({ [`GET ${S}/content/v2`]: content() }).r.B7()).gate, 'not-held');
   assert.equal((await B({ [`GET ${S}/content/v2`]: [403, { errors: [{ code: 10000 }] }] }).r.B7()).gate, 'held');
   assert.equal((await B({ [`GET ${S}/settings`]: cf({ compatibility_date: 'x' }), [`PATCH ${S}/settings`]: [403, {}] }).r.B8()).gate, 'held');
   assert.match((await B({ [`PATCH ${S}/settings`]: [403, {}] }).r.B8()).notRun, /prior state/);

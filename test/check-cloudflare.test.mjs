@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkCloudflare, classify, compareDigests, errorScan, loadWords, MAX_PROBES, parseShow, render, tunnelCheck } from '../scripts/check/cloudflare.mjs';
+import { checkCloudflare, classify, NOT_SERVED_SHA256, compareDigests, errorScan, loadWords, MAX_PROBES, parseShow, render, tunnelCheck } from '../scripts/check/cloudflare.mjs';
 import { redact } from '../scripts/check/github.mjs';
 import { collectLaunchers } from '../scripts/check-share.mjs';
 import { DENY_TEXT } from '../src/gate-auth.mjs';
@@ -17,8 +17,13 @@ const sha = (b) => createHash('sha256').update(b).digest('hex');
 const RECORD = { app: 'hello', version: '1', files: { 'index.html': { sha256: sha(HOSTILE), size: HOSTILE.length } } };
 const ENV = { CF_DISCOVERY_TOKEN: KEY, CF_ACCOUNT_ID: ACCOUNT, GATE_WORKER_NAME: NAMES.gate, DASHBOARD_WORKER_NAME: NAMES.dashboard };
 const B = (n, t) => ({ name: n, type: t });
+// The answer shapes Cloudflare gave on 2026-11-29 (card C3b-1 inert check, recorded on 1cfdf029 without ids): the
+// scripts list has no result_info; domains and versions carry page, per_page, count and total_count but no
+// total_pages; versions sit under result.items; observability is in script-settings (null when never set), not settings.
 const script = (bindings) => ({ sub: { enabled: true, previews_enabled: false }, versions: [{ id: VID }],
-  settings: { bindings, observability: { enabled: false }, logpush: false } });
+  settings: { placement: {}, compatibility_flags: [], usage_model: 'standard', tags: [], tail_consumers: [], logpush: false, bindings },
+  'script-settings': { logpush: false, tags: null, tail_consumers: null, observability: null } });
+const NOTHING_HERE = '<!DOCTYPE html><html><head><title>Page not found</title></head><body><h1>There is nothing here yet</h1></body></html>';
 const state = (phase) => ({ phase, scripts: [{ id: NAMES.gate }, { id: NAMES.dashboard }], sub: { subdomain: SUB }, domains: [], zones: [],
   [NAMES.gate]: script(phase === 'live' ? [B('registry', 'd1'), B('stats', 'd1'), B('releases', 'kv_namespace')] : []),
   [NAMES.dashboard]: script(phase === 'live' ? [B('registry', 'd1'), B('labels', 'd1'), B('stats', 'd1')] : []) });
@@ -31,26 +36,30 @@ function fake(s, { raw = {}, hosts = {}, seen = [] } = {}) {
     if (u.hostname !== 'api.cloudflare.com') {
       seen.push(u.hostname);
       const h = hosts[u.hostname.includes(NAMES.dashboard) ? 'dash' : 'gate'];
-      const [status, b, location] = h ? h(u.pathname) : u.hostname.includes(NAMES.dashboard) ? [302, '', ACCESS] : gateAnswer(s.phase), body = typeof b === 'function' ? b() : b;
+      const version = u.hostname.startsWith(VID.slice(0, 8)); // a version URL with previews off: Cloudflare's own 404 page
+      const [status, b, location] = h ? h(u.pathname) : version ? [404, NOTHING_HERE] : u.hostname.includes(NAMES.dashboard) ? [302, '', ACCESS] : gateAnswer(s.phase), body = typeof b === 'function' ? b() : b;
       return new Response(status === 302 && !body ? null : body, { status, headers: location ? { location } : {} });
     }
     assert.equal(opts.headers.authorization, `Bearer ${KEY}`);
-    const p = u.pathname.replace(`/client/v4/accounts/${ACCOUNT}/`, ''), m = /^workers\/scripts\/([^/]+)\/(\w+)$/.exec(p);
+    const p = u.pathname.replace(`/client/v4/accounts/${ACCOUNT}/`, ''), m = /^workers\/scripts\/([^/]+)\/([\w-]+)$/.exec(p);
     if (m) m[2] = m[2] === 'subdomain' ? 'sub' : m[2];
     const key = p === 'workers/scripts' ? 'scripts' : p === 'workers/subdomain' ? 'sub' : p === 'workers/domains' ? 'domains' : p.endsWith('/zones') ? 'zones' : `${m[1]}.${m[2]}`;
     const page = Number(u.searchParams.get('page')), per = Number(u.searchParams.get('per_page'));
     if (raw[key]) return raw[key]({ page, per });
     const v = m ? s[m[1]]?.[m[2]] : s[key];
     if (!Array.isArray(v)) return Response.json({ success: true, result: v });
-    return Response.json({ success: true, result: v.slice((page - 1) * per, page * per),
-      result_info: { page, per_page: per, total_count: v.length, total_pages: Math.max(1, Math.ceil(v.length / per)) } });
+    if (key === 'scripts') return Response.json({ success: true, result: v }); // the whole list, no result_info
+    const rows = v.slice((page - 1) * per, page * per);
+    if (key === 'zones') return Response.json({ success: true, result: rows, result_info: { page, per_page: per, total_count: v.length, total_pages: Math.max(1, Math.ceil(v.length / per)) } });
+    const info = { page, per_page: per, count: rows.length, total_count: v.length }; // no total_pages
+    return Response.json({ success: true, result: m?.[2] === 'versions' ? { items: rows } : rows, result_info: info });
   };
 }
 const WORDS = loadWords();
 const TUNNEL = { launchers: [{ exe: '/usr/bin/cloudflared', argv: ['tunnel', '--config', '/x/config.yml', 'run'], env: [], cwd: '/', texts: ['[Unit]'] }],
   others: null, read: () => 'ingress:\n  - hostname: other.example\n' };
 async function run(s, opts = {}, extra = {}) {
-  const o = await checkCloudflare({ fetch: fake(s, opts), env: { ...ENV, SHARE_PHASE: s.phase }, words: WORDS, tunnel: () => TUNNEL, ...extra });
+  const o = await checkCloudflare({ fetch: fake(s, opts), env: { ...ENV, SHARE_PHASE: s.phase }, words: WORDS, tunnel: () => TUNNEL, notServed: new Set([sha(NOTHING_HERE)]), ...extra });
   return { ...o, r: render(o.rows, o.secrets, redact), st: (n) => o.rows.find((x) => x.name === n)?.state };
 }
 
@@ -71,8 +80,9 @@ const drift = {
   'a gate binding missing': ['gate bindings', (s) => { s[NAMES.gate].settings.bindings.pop(); }],
   'a gate binding retyped': ['gate bindings', (s) => { s[NAMES.gate].settings.bindings[2].type = 'd1'; }],
   'dashboard labels binding missing': ['dashboard bindings', (s) => { s[NAMES.dashboard].settings.bindings.splice(1, 1); }],
-  'observability on': ['gate observability and logpush (part of M10)', (s) => { s[NAMES.gate].settings.observability.enabled = true; }],
-  'logpush on': ['dashboard observability and logpush (part of M10)', (s) => { s[NAMES.dashboard].settings.logpush = true; }],
+  'observability on': ['gate observability and logpush (part of M10)', (s) => { s[NAMES.gate]['script-settings'].observability = { enabled: true }; }],
+  'logpush on': ['dashboard observability and logpush (part of M10)', (s) => { s[NAMES.dashboard]['script-settings'].logpush = true; }],
+  'logpush on in the settings answer only': ['gate observability and logpush (part of M10)', (s) => { s[NAMES.gate].settings.logpush = true; }],
   'a custom domain': ['custom domains', (s) => { s.domains.push({ id: 'd1', hostname: CUSTOM }); }],
   'a zone': ['zones and routes', (s) => { s.zones.push({ id: 'z1', name: CUSTOM }); }],
 };
@@ -96,6 +106,7 @@ for (const [key, name] of Object.entries(ROW)) {
   test(`absent, null, empty, refused and misshapen answers never pass: ${name}`, async () => {
     for (const [label, ans] of Object.entries(answers)) {
       const o = await run(state('live'), { raw: { [key]: ans } });
+      if (key === 'scripts' && label === 'list without result_info') { assert.equal(o.st(name), 'fail'); continue; } // the live shape: 0 Workers is drift
       assert.ok(['unreadable', 'not-run'].includes(o.st(name)), `${name} / ${label}: ${o.st(name)}`);
       assert.notEqual(o.r.verdict, 'PASS');
     }
@@ -105,7 +116,10 @@ for (const [key, name] of Object.entries(ROW)) {
 test('misshapen fields are unreadable, row by row', async () => {
   const cases = [['gate previews', (s) => { s[NAMES.gate].sub = {}; }], ['gate previews', (s) => { s[NAMES.gate].sub.previews_enabled = 'false'; }],
     ['gate bindings', (s) => { s[NAMES.gate].settings.bindings = null; }], ['gate bindings', (s) => { s[NAMES.gate].settings.bindings = [{ name: 'registry' }]; }],
-    ['gate observability and logpush (part of M10)', (s) => { delete s[NAMES.gate].settings.logpush; }],
+    ['gate observability and logpush (part of M10)', (s) => { delete s[NAMES.gate]['script-settings'].logpush; }],
+    ['gate observability and logpush (part of M10)', (s) => { s[NAMES.gate]['script-settings'].observability = { enabled: 'no' }; }],
+    ['gate observability and logpush (part of M10)', (s) => { s[NAMES.gate]['script-settings'].observability = 'off'; }],
+    ['gate versions', (s) => { s[NAMES.gate].versions = { id: VID }; }],
     ['gate versions', (s) => { s[NAMES.gate].versions = []; }], ['gate versions', (s) => { s[NAMES.gate].versions = [{ id: 'zz' }]; }],
     ['workers.dev subdomain', (s) => { s.sub = { subdomain: '' }; }], ['Cloudflare Workers', (s) => { s.scripts = [{ name: 'x' }]; }]];
   for (const [name, mut] of cases) { const s = state('live'); mut(s); const o = await run(s); assert.equal(o.st(name), 'unreadable', name); assert.equal(o.r.exit, 2); }
@@ -239,4 +253,42 @@ test('output boundary: no planted key, id, name, hostname, location, body or err
   const out = o.r.text + JSON.stringify(o.rows);
   for (const p of [KEY, ACCOUNT, SUB, NAMES.gate, NAMES.dashboard, CUSTOM, TEAM, VID.slice(0, 8), `.${SUB}`, 'boom', 'cloudflareaccess']) assert.ok(!out.includes(p), p);
   assert.equal(o.r.exit, 1);
+});
+
+// The live answer shapes of 2026-11-29, one by one: each is read, and each departure from it is unreadable, never a pass.
+test('live shapes: an unpaged scripts list, counted lists without total_pages, versions under items', async () => {
+  const J2 = (o) => () => Response.json(o);
+  const vs = { success: true, result: { items: [{ id: VID }] }, result_info: { page: 1, per_page: 50, count: 1, total_count: 1 } };
+  const bad = {
+    'versions as a bare list': J2({ ...vs, result: [{ id: VID }] }),
+    'versions items not a list': J2({ ...vs, result: { items: {} } }),
+    'versions count disagreeing with the rows': J2({ ...vs, result_info: { ...vs.result_info, count: 2 } }),
+    'versions total beyond the page with no further page': J2({ ...vs, result_info: { ...vs.result_info, total_count: 51 } }),
+    'versions without result_info': J2({ success: true, result: { items: [{ id: VID }] } }),
+  };
+  for (const [label, ans] of Object.entries(bad)) assert.equal((await run(state('inert'), { raw: { [`${NAMES.gate}.versions`]: ans } })).st('gate versions'), 'unreadable', label);
+  assert.equal((await run(state('inert'), { raw: { [`${NAMES.gate}.versions`]: J2(vs) } })).st('gate versions'), 'pass');
+  assert.equal((await run(state('inert'), { raw: { domains: J2({ success: true, result: [] }) } })).st('custom domains'), 'unreadable'); // a paged list must say so
+  assert.equal((await run(state('inert'), { raw: { domains: J2({ success: true, result: [], result_info: { page: 1, per_page: 50, count: 0, total_count: 0 } }) } })).st('custom domains'), 'pass');
+  assert.equal((await run(state('inert'), { raw: { scripts: J2({ success: true, result: { items: [] } }) } })).st('Cloudflare Workers'), 'unreadable');
+  assert.equal((await run(state('inert'), { raw: { [`${NAMES.gate}.script-settings`]: J2({ success: true, result: null }) } })).st('gate observability and logpush (part of M10)'), 'unreadable');
+  const nl = state('inert'); delete nl[NAMES.gate].settings.logpush; // Codex checker r1 #3: the settings answer's own flag is required too
+  assert.equal((await run(nl)).st('gate observability and logpush (part of M10)'), 'unreadable');
+});
+
+test('version URLs with previews off answer Cloudflare\'s own 404 page: a refusal only there, only when previews are off', async () => {
+  assert.equal((await run(state('inert'))).st('probes, sample paths'), 'pass');
+  const s = state('inert'); s[NAMES.gate].sub.previews_enabled = true; // previews on: the same page is not a recognised refusal
+  assert.equal((await run(s)).st('probes, sample paths'), 'unreadable');
+  const ns = new Set([sha(NOTHING_HERE)]), c = (o) => classify({ role: 'gate', phase: 'inert', kind: 'version', previewsOff: true, status: 404, location: null, notServed: ns, ...o });
+  assert.equal(c({ kind: 'production', body: Buffer.from(NOTHING_HERE) }), 'unknown');
+  assert.equal(c({ role: 'dashboard', phase: 'live', body: Buffer.from(NOTHING_HERE) }), 'ok');
+  assert.equal(c({ previewsOff: false, body: Buffer.from(NOTHING_HERE) }), 'unknown');
+  assert.equal(c({ status: 200, body: Buffer.from(NOTHING_HERE) }), 'app');
+  // Codex checker r1 #2: only the whole known page is a refusal -- never a page that merely contains its heading.
+  assert.equal(c({ body: Buffer.from(`${NOTHING_HERE}<pre>unexpected application output</pre>`) }), 'unknown');
+  assert.equal(c({ body: Buffer.from(NOTHING_HERE.slice(0, 80)) }), 'unknown');
+  assert.equal(c({ body: Buffer.from('<h1>There is nothing here yet</h1><pre>unexpected application output</pre>') }), 'unknown');
+  assert.equal(c({ notServed: undefined, body: Buffer.from(NOTHING_HERE) }), 'unknown'); // by default only Cloudflare's own page (pinned digest)
+  assert.match([...NOT_SERVED_SHA256][0], /^[0-9a-f]{64}$/);
 });

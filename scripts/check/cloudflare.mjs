@@ -29,14 +29,29 @@ export function api({ fetch: f = fetch, token }) {
       return isObj(j) && j.success === true && 'result' in j ? { result: j.result, info: j.result_info } : { bad: 'unreadable', why: 'not a successful answer' };
     } catch { return { bad: 'unreadable', why: 'no answer, or not JSON' }; }
   }
-  async function list(path) { // every page, each consistent with the first, or not a list at all
+  // Every page, each consistent with the first, or not a list at all. Shapes as Cloudflare answered on 2026-11-29
+  // (card C3b-1): `whole` lists (the Workers scripts list) come in one answer with no result_info; other lists carry
+  // page, per_page, total_count and either total_pages or count (total_pages is then derived); `items` lists (versions)
+  // hold their rows under result.items. Any other shape is unreadable.
+  async function list(path, { whole = false, items = false } = {}) {
     const rows = [], bad = (why) => ({ bad: 'unreadable', why });
+    const rowsOf = (res) => (items ? (isObj(res) && Array.isArray(res.items) ? res.items : null) : Array.isArray(res) ? res : null);
+    if (whole) {
+      const r = await get(path);
+      if (r.bad) return r;
+      const res = rowsOf(r.result);
+      if (!res || r.info !== undefined) return bad('list not complete');
+      if (!res.every((x) => isObj(x) && typeof x.id === 'string')) return bad('list rows malformed');
+      return new Set(res.map((x) => x.id)).size === res.length ? { result: res } : bad('list not consistent');
+    }
     let first;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const r = await get(`${path}${path.includes('?') ? '&' : '?'}page=${page}&per_page=${PER}`);
       if (r.bad) return r;
-      const i = r.info, res = r.result;
-      if (!Array.isArray(res) || !isObj(i) || ![i.page, i.per_page, i.total_pages, i.total_count].every(int)) return bad('list not complete');
+      const i0 = r.info, res = rowsOf(r.result);
+      const i = isObj(i0) && int(i0.per_page) && i0.per_page > 0 && int(i0.total_count) && i0.total_pages === undefined && int(i0.count)
+        ? (i0.count === res?.length ? { ...i0, total_pages: Math.ceil(i0.total_count / i0.per_page) } : null) : i0;
+      if (!res || !isObj(i) || ![i.page, i.per_page, i.total_pages, i.total_count].every(int)) return bad('list not complete');
       if (!res.every((x) => isObj(x) && typeof x.id === 'string')) return bad('list rows malformed');
       if (page === 1 && i.total_count === 0 && res.length === 0 && i.total_pages <= 1 && i.page === 1 && i.per_page === PER) return { result: [] };
       first ??= i;
@@ -55,7 +70,7 @@ export function api({ fetch: f = fetch, token }) {
 export async function discover({ fetch: f, token, account, names, phase }) {
   const { get, list } = api({ fetch: f, token }), a = `/accounts/${account}`, rows = [], hosts = [];
   const add = (name, r, ok) => { const v = r.bad ? row(name, r.bad, `${r.why}: not proven`) : ok(r.result); rows.push(v); return !r.bad && v.state === 'pass'; };
-  const sc = await list(`${a}/workers/scripts`);
+  const sc = await list(`${a}/workers/scripts`, { whole: true });
   add('Cloudflare Workers', sc, (res) => { const ids = res.map((s) => s.id).sort(), want = Object.values(names).sort();
     return JSON.stringify(ids) === JSON.stringify(want) ? row('Cloudflare Workers', 'pass', 'exactly the gate and the dashboard')
       : row('Cloudflare Workers', 'fail', `${res.length} Workers; expected exactly the gate and the dashboard`, true); });
@@ -65,22 +80,26 @@ export async function discover({ fetch: f, token, account, names, phase }) {
     : row('workers.dev subdomain', 'unreadable', 'the answer had no subdomain: not proven')));
   for (const [role, n] of Object.entries(names)) {
     const s = await get(`${a}/workers/scripts/${n}/subdomain`);
-    let enabled = false;
+    let enabled = false, previewsOff = false;
     add(`${role} previews`, s, (res) => typeof res?.enabled !== 'boolean' || typeof res.previews_enabled !== 'boolean'
       ? row(`${role} previews`, 'unreadable', 'the answer had no enabled or previews flag: not proven')
-      : (enabled = res.enabled, res.previews_enabled ? row(`${role} previews`, 'fail', 'preview URLs are on', true) : row(`${role} previews`, 'pass', 'preview URLs off')));
-    const st = await get(`${a}/workers/scripts/${n}/settings`);
+      : (enabled = res.enabled, previewsOff = res.previews_enabled === false, res.previews_enabled ? row(`${role} previews`, 'fail', 'preview URLs are on', true) : row(`${role} previews`, 'pass', 'preview URLs off')));
+    const st = await get(`${a}/workers/scripts/${n}/settings`), ss = await get(`${a}/workers/scripts/${n}/script-settings`);
     add(`${role} bindings`, st, (res) => { const b = res?.bindings;
       if (!Array.isArray(b) || !b.every((x) => isObj(x) && typeof x.name === 'string' && typeof x.type === 'string')) return row(`${role} bindings`, 'unreadable', 'the answer had no binding list: not proven');
       const ok = JSON.stringify(b.map((x) => `${x.name}:${x.type}`).sort()) === JSON.stringify(BINDINGS[phase][role]);
       return ok ? row(`${role} bindings`, 'pass', `exactly ${BINDINGS[phase][role].join(', ') || 'none'}`) : row(`${role} bindings`, 'fail', `${b.length} bindings; expected exactly ${BINDINGS[phase][role].join(', ') || 'none'}`, true); });
-    add(`${role} observability and logpush (part of M10)`, st, (res) => typeof res?.observability?.enabled !== 'boolean' || typeof res.logpush !== 'boolean'
-      ? row(`${role} observability and logpush (part of M10)`, 'unreadable', 'the answer had no observability or logpush setting: not proven')
-      : row(`${role} observability and logpush (part of M10)`, res.observability.enabled || res.logpush ? 'fail' : 'pass', res.observability.enabled || res.logpush ? 'on' : 'both off'));
-    const v = await list(`${a}/workers/scripts/${n}/versions`);
+    // Observability and logpush are read from script-settings (observability null = never set, so off); the settings
+    // answer's own logpush flag must be present and agree. Anything else is unreadable.
+    const om = `${role} observability and logpush (part of M10)`;
+    add(om, st.bad ? st : ss, (res) => { const o = res?.observability, sl = st.result?.logpush;
+      if (!isObj(res) || typeof res.logpush !== 'boolean' || !(o === null || (isObj(o) && typeof o.enabled === 'boolean')) || typeof sl !== 'boolean') return row(om, 'unreadable', 'the answer had no observability or logpush setting: not proven');
+      const on = res.logpush || sl === true || o?.enabled === true;
+      return row(om, on ? 'fail' : 'pass', on ? 'on' : 'both off'); });
+    const v = await list(`${a}/workers/scripts/${n}/versions`, { items: true });
     add(`${role} versions`, v, (res) => !res.length ? row(`${role} versions`, 'unreadable', 'no version listed for a deployed Worker: not proven')
       : !res.every((x) => /^[0-9a-f]{8}/i.test(x.id)) ? row(`${role} versions`, 'unreadable', 'a version id is malformed: not proven')
-        : (res.forEach((x) => sub && hosts.push({ role, kind: 'version', host: `${x.id.slice(0, 8).toLowerCase()}-${n}.${sub}.workers.dev` })), row(`${role} versions`, 'pass', `${res.length} listed; each version URL is probed`)));
+        : (res.forEach((x) => sub && hosts.push({ role, kind: 'version', previewsOff, host: `${x.id.slice(0, 8).toLowerCase()}-${n}.${sub}.workers.dev` })), row(`${role} versions`, 'pass', `${res.length} listed; each version URL is probed`)));
     if (enabled && sub) hosts.push({ role, kind: 'production', host: `${n}.${sub}.workers.dev` });
   }
   for (const [name, path] of [['custom domains', `${a}/workers/domains`], ['zones and routes', `/zones?account.id=${account}`]]) {
@@ -92,9 +111,15 @@ export async function discover({ fetch: f, token, account, names, phase }) {
 
 const accessLogin = (loc) => { try { const u = new URL(loc); return u.protocol === 'https:' && u.hostname.endsWith('.cloudflareaccess.com') && u.pathname.startsWith('/cdn-cgi/access/login'); } catch { return false; } };
 // app: a body equal to a release file (by digest) or any 2xx; ok: a byte-exact allowed refusal; else unknown.
-export function classify({ role, phase, status, location, body, appDigests = new Set() }) {
+// A version URL while preview URLs are off is answered by Cloudflare itself with its "There is nothing here yet" 404
+// page. Only that whole page counts, by digest (seen 2026-11-29, card C3b-1: byte-identical, 19984 bytes, on every
+// version host and path read), and only there and only then is it a recognised refusal. If Cloudflare changes the
+// page, the probes read unreadable (unproven) until this digest is re-pinned from a new read.
+export const NOT_SERVED_SHA256 = new Set(['2000e6b28a1517ba1268e1649cd3163326ef839492edfdba31e8959830580976']);
+export function classify({ role, phase, kind, previewsOff = false, status, location, body, appDigests = new Set(), notServed = NOT_SERVED_SHA256 }) {
   if (body.length && appDigests.has(sha(body))) return 'app';
   const text = body.toString();
+  if (kind === 'version' && previewsOff && status === 404 && notServed.has(sha(body))) return 'ok';
   if (role === 'gate' && (phase === 'inert' ? [[404, INERT_BODY]] : [[404, 'Not found.'], [403, DENY_TEXT]]).some(([s, t]) => status === s && text === t)) return 'ok';
   if (role === 'dashboard' && status === 302 && body.length === 0 && accessLogin(location)) return 'ok';
   return status >= 200 && status < 300 ? 'app' : 'unknown';
@@ -116,7 +141,7 @@ async function bounded(f, url, ms) {
   } finally { clearTimeout(timer); }
 }
 
-export async function probe({ fetch: f = fetch, hosts, phase, complete, record, timeoutMs = 10000 }) {
+export async function probe({ fetch: f = fetch, hosts, phase, complete, record, timeoutMs = 10000, notServed }) {
   const appDigests = new Set(Object.values(record?.files || {}).map((x) => x.sha256)), bodies = [];
   const real = record ? Object.keys(record.files).map((p) => `/a/${record.app}/v/${record.version}/${p}`) : [];
   async function run(name, paths) {
@@ -129,7 +154,7 @@ export async function probe({ fetch: f = fetch, hosts, phase, complete, record, 
       let c = 'unknown';
       try {
         const r = await bounded(f, `https://${h.host}${p}`, timeoutMs);
-        if (r) { c = classify({ role: h.role, phase, ...r, appDigests }); bodies.push(r.body.toString()); }
+        if (r) { c = classify({ role: h.role, phase, kind: h.kind, previewsOff: h.previewsOff, ...r, appDigests, ...(notServed ? { notServed } : {}) }); bodies.push(r.body.toString()); }
       } catch { /* no answer: unknown */ }
       seen[c]++;
     }
@@ -216,14 +241,14 @@ export const loadWords = (f = new URL('./error-words.txt', import.meta.url)) =>
 
 // The whole Cloudflare half. env: CF_DISCOVERY_TOKEN, CF_ACCOUNT_ID, GATE_WORKER_NAME, DASHBOARD_WORKER_NAME, SHARE_PHASE
 // (read per call by the caller; where they are kept is not this file's business). tunnel(): { launchers, others, read }.
-export async function checkCloudflare({ fetch: f = fetch, env, words, tunnel, release = {}, timeoutMs }) {
+export async function checkCloudflare({ fetch: f = fetch, env, words, tunnel, release = {}, timeoutMs, notServed }) {
   const { CF_DISCOVERY_TOKEN: token, CF_ACCOUNT_ID: account, GATE_WORKER_NAME: gate, DASHBOARD_WORKER_NAME: dashboard, SHARE_PHASE: phase } = env;
   const secrets = [token, account, gate, dashboard].filter(Boolean);
   if (!token || !/^[0-9a-f]{32}$/.test(account || '') || !gate || !dashboard || gate === dashboard || !['inert', 'live'].includes(phase)) {
     return { rows: [row('Cloudflare half', 'not-run', 'discovery key, account, Worker names or phase not given')], secrets };
   }
   const d = await discover({ fetch: f, token, account, names: { gate, dashboard }, phase });
-  const p = await probe({ fetch: f, hosts: d.hosts, phase, complete: d.complete, record: release.record, timeoutMs });
+  const p = await probe({ fetch: f, hosts: d.hosts, phase, complete: d.complete, record: release.record, timeoutMs, notServed });
   const needles = [...d.hosts.map((h) => h.host), ...(d.sub ? [`${d.sub}.workers.dev`] : [])];
   let t;
   try { t = tunnelCheck({ ...tunnel(), needles }); } catch { t = row('tunnel configs (M8)', 'not-run', 'the tunnel inventory could not be collected'); }

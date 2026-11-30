@@ -398,7 +398,11 @@ export function stageAResponders({ fetch: f = fetch, token, cfg, save = () => {}
 
 // Stage B. keys: { release, discovery }; cfg: { account, gate, d1 }. Every attempt is the card's own: an
 // existing target's captured value sent back, or a fresh canary. Where the key cannot capture its target, not run.
-export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT, journal = () => {} }) {
+// The deployed inert gate's parts, by digest: the bundle wrangler 4.160.1 made from src/inert.mjs in deploy run
+// 46327441700 (merge 31e1a8b), read back 2026-11-29 (card C3b-1). B1/B2 re-upload only these exact bytes.
+export const INERT_PARTS_SHA256 = Object.freeze({ 'inert.js': 'e035c0d63d408df9c5677c47cf810805b985c38ce603b13ca3008e3e827d4ec2',
+  'inert.js.map': '0d5fdb653e1ee527becf9bdb8ebf629baae150b868e9fa684fdab8316806fa10' });
+export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {}, rand = () => randomBytes(4).toString('hex'), root = ROOT, journal = () => {}, inertDigests = INERT_PARTS_SHA256 }) {
   const save0 = save, ev = evidence(save); save = ev.save; f = journaled(f, journal, ev.mark);
   const as = { release: client({ fetch: f, base: CF, auth: keys.release }), discovery: client({ fetch: f, base: CF, auth: keys.discovery }) };
   const A = `/accounts/${cfg.account}`, S = `${A}/workers/scripts/${cfg.gate}`;
@@ -406,27 +410,58 @@ export function stageBResponders({ fetch: f = fetch, keys, cfg, save = () => {},
   const rec = (id, o) => withRecovery({ id, save: (k, v) => (k.endsWith('.prior') ? save0(k, v) : save(k, v)), refused: cfPerm, ...o });
   const out = {};
   const versions = async () => { const v = val(await as.discovery('GET', `${S}/versions`)); const items = Array.isArray(v) ? v : v?.items; return Array.isArray(items) ? items.map((x) => x.id).sort() : undefined; };
-  // B1/B2: re-upload the gate script byte-identical, only while it is exactly the inert deployment (inert module, no
-  // bindings); the upload carries the captured settings unchanged. State before/after: versions and settings.
+  // B1/B2: re-upload the deployed gate script byte for byte (its captured parts), only while it is exactly the inert
+  // deployment (inertParts, no bindings); the upload carries the captured settings unchanged. State before/after:
+  // deployments, content parts, versions and settings.
   const KEEP = ['compatibility_date', 'compatibility_flags', 'bindings', 'logpush', 'observability', 'placement', 'tail_consumers', 'usage_model'];
-  // The deployed gate's state, read as one stable capture: deployments, then the module content (as a hash), versions
+  // The deployed gate's state, read as one stable capture: deployments, then the content parts (see content), versions
   // and settings, then deployments again; if the deployment changed during the read, nothing is captured.
   const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+  // The deployed script, as Cloudflare answers it (seen 2026-11-29): multipart/form-data with a fresh boundary on every
+  // read, so the body is never hashed whole. It is read as its entry point (the cf-entrypoint header) and its parts,
+  // each with its name, file name, type, digest and bytes; any other answer is no capture.
+  const content = async () => {
+    try {
+      const r = await f(`${CF}${S}/content/v2`, { headers: { authorization: `Bearer ${keys.discovery}` } });
+      const entry = r.headers.get('cf-entrypoint');
+      if (r.status !== 200 || !/^multipart\/form-data;/i.test(r.headers.get('content-type') || '') || !entry) return undefined;
+      const parts = [];
+      for (const [name, v] of (await r.formData()).entries()) {
+        if (typeof v === 'string') return undefined;
+        const b = Buffer.from(await v.arrayBuffer());
+        parts.push({ name, filename: v.name, type: v.type, sha256: sha256(b), base64: b.toString('base64') });
+      }
+      return { entry, parts: parts.sort((a, b) => (a.name < b.name ? -1 : 1)) };
+    } catch { return undefined; }
+  };
   const gateState = async () => {
-    const d1 = val(await as.discovery('GET', `${S}/deployments`)), c = await as.discovery('GET', `${S}/content/v2`);
+    const d1 = val(await as.discovery('GET', `${S}/deployments`)), c = await content();
     const v = await versions(), st = val(await as.discovery('GET', `${S}/settings`)), d2 = val(await as.discovery('GET', `${S}/deployments`));
-    if (!d1 || !ok(c) || !v || !st || JSON.stringify(d1) !== JSON.stringify(d2)) return undefined;
-    return { deployments: d1, content: sha256(c.text), versions: v, settings: st };
+    if (!d1 || !c || !v || !st || JSON.stringify(d1) !== JSON.stringify(d2)) return undefined;
+    return { deployments: d1, content: c, versions: v, settings: st };
+  };
+  // Exactly the inert deployment: two parts, each with the trusted inert digest; the entry module (which names its map)
+  // and that map, whose one source is src/inert.mjs with exactly this checkout's bytes.
+  const inertParts = (c, local) => {
+    const text = (p) => Buffer.from(p.base64, 'base64').toString();
+    if (!/^[\w.-]+\.m?js$/.test(c.entry) || c.parts.length !== 2) return false;
+    // The executable bytes and the map must be exactly the trusted inert bundle (Codex Stage B r1 #1), not just name it.
+    if (Object.keys(inertDigests).length !== 2 || !c.parts.every((p) => inertDigests[p.name] === p.sha256)) return false;
+    const mod = c.parts.find((p) => p.name === c.entry), map = c.parts.find((p) => p.name === `${c.entry}.map`);
+    if (!mod || !map || mod.filename !== mod.name || map.filename !== map.name || mod.type !== 'application/javascript+module' || map.type !== 'application/source-map') return false;
+    if (!text(mod).endsWith(`//# sourceMappingURL=${c.entry}.map\n`)) return false;
+    try { const m = JSON.parse(text(map)); return Array.isArray(m.sources) && m.sources.length === 1 && /(^|\/)src\/inert\.mjs$/.test(m.sources[0])
+      && Array.isArray(m.sourcesContent) && m.sourcesContent.length === 1 && m.sourcesContent[0] === local; } catch { return false; }
   };
   for (const [id, k] of [['B1', 'release'], ['B2', 'discovery']]) out[id] = async () => {
     const local = readFileSync(join(root, 'src/inert.mjs'), 'utf8');
     return rec(id, { capture: gateState, attempt: (prior) => {
       // Built from, and only against, the captured prior: exactly the inert deployment, its settings carried unchanged.
-      if (prior.content !== sha256(local) || !Array.isArray(prior.settings.bindings) || prior.settings.bindings.length) return { skip: 'the deployed gate is not exactly the inert deployment: never re-uploaded' };
-      const meta = { main_module: 'inert.mjs', ...Object.fromEntries(KEEP.filter((x) => prior.settings[x] !== undefined).map((x) => [x, prior.settings[x]])) };
+      if (!inertParts(prior.content, local) || !Array.isArray(prior.settings.bindings) || prior.settings.bindings.length) return { skip: 'the deployed gate is not exactly the inert deployment: never re-uploaded' };
+      const meta = { main_module: prior.content.entry, ...Object.fromEntries(KEEP.filter((x) => prior.settings[x] !== undefined).map((x) => [x, prior.settings[x]])) };
       const fd = new FormData();
       fd.set('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
-      fd.set('inert.mjs', new Blob([local], { type: 'application/javascript+module' }), 'inert.mjs');
+      for (const p of prior.content.parts) fd.set(p.name, new Blob([Buffer.from(p.base64, 'base64')], { type: p.type }), p.filename); // the captured bytes, unchanged
       return as[k]('PUT', S, fd);
     }, restore: async () => {} }); // an accepted upload deploys a new inert version: not held, stop, listed for Ben
   };
