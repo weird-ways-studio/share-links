@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkCloudflare, classify, compareDigests, errorScan, loadWords, MAX_PROBES, parseShow, render, tunnelCheck } from '../scripts/check/cloudflare.mjs';
+import { checkCloudflare, classify, NOT_SERVED_SHA256, compareDigests, errorScan, loadWords, MAX_PROBES, parseShow, render, tunnelCheck } from '../scripts/check/cloudflare.mjs';
 import { redact } from '../scripts/check/github.mjs';
 import { collectLaunchers } from '../scripts/check-share.mjs';
 import { DENY_TEXT } from '../src/gate-auth.mjs';
@@ -59,7 +59,7 @@ const WORDS = loadWords();
 const TUNNEL = { launchers: [{ exe: '/usr/bin/cloudflared', argv: ['tunnel', '--config', '/x/config.yml', 'run'], env: [], cwd: '/', texts: ['[Unit]'] }],
   others: null, read: () => 'ingress:\n  - hostname: other.example\n' };
 async function run(s, opts = {}, extra = {}) {
-  const o = await checkCloudflare({ fetch: fake(s, opts), env: { ...ENV, SHARE_PHASE: s.phase }, words: WORDS, tunnel: () => TUNNEL, ...extra });
+  const o = await checkCloudflare({ fetch: fake(s, opts), env: { ...ENV, SHARE_PHASE: s.phase }, words: WORDS, tunnel: () => TUNNEL, notServed: new Set([sha(NOTHING_HERE)]), ...extra });
   return { ...o, r: render(o.rows, o.secrets, redact), st: (n) => o.rows.find((x) => x.name === n)?.state };
 }
 
@@ -272,14 +272,23 @@ test('live shapes: an unpaged scripts list, counted lists without total_pages, v
   assert.equal((await run(state('inert'), { raw: { domains: J2({ success: true, result: [], result_info: { page: 1, per_page: 50, count: 0, total_count: 0 } }) } })).st('custom domains'), 'pass');
   assert.equal((await run(state('inert'), { raw: { scripts: J2({ success: true, result: { items: [] } }) } })).st('Cloudflare Workers'), 'unreadable');
   assert.equal((await run(state('inert'), { raw: { [`${NAMES.gate}.script-settings`]: J2({ success: true, result: null }) } })).st('gate observability and logpush (part of M10)'), 'unreadable');
+  const nl = state('inert'); delete nl[NAMES.gate].settings.logpush; // Codex checker r1 #3: the settings answer's own flag is required too
+  assert.equal((await run(nl)).st('gate observability and logpush (part of M10)'), 'unreadable');
 });
 
 test('version URLs with previews off answer Cloudflare\'s own 404 page: a refusal only there, only when previews are off', async () => {
   assert.equal((await run(state('inert'))).st('probes, sample paths'), 'pass');
   const s = state('inert'); s[NAMES.gate].sub.previews_enabled = true; // previews on: the same page is not a recognised refusal
   assert.equal((await run(s)).st('probes, sample paths'), 'unreadable');
-  assert.equal(classify({ role: 'gate', phase: 'inert', kind: 'production', status: 404, location: null, body: Buffer.from(NOTHING_HERE) }), 'unknown');
-  assert.equal(classify({ role: 'dashboard', phase: 'live', kind: 'version', previewsOff: true, status: 404, location: null, body: Buffer.from(NOTHING_HERE) }), 'ok');
-  assert.equal(classify({ role: 'gate', phase: 'inert', kind: 'version', previewsOff: false, status: 404, location: null, body: Buffer.from(NOTHING_HERE) }), 'unknown');
-  assert.equal(classify({ role: 'gate', phase: 'inert', kind: 'version', previewsOff: true, status: 200, location: null, body: Buffer.from(NOTHING_HERE) }), 'app');
+  const ns = new Set([sha(NOTHING_HERE)]), c = (o) => classify({ role: 'gate', phase: 'inert', kind: 'version', previewsOff: true, status: 404, location: null, notServed: ns, ...o });
+  assert.equal(c({ kind: 'production', body: Buffer.from(NOTHING_HERE) }), 'unknown');
+  assert.equal(c({ role: 'dashboard', phase: 'live', body: Buffer.from(NOTHING_HERE) }), 'ok');
+  assert.equal(c({ previewsOff: false, body: Buffer.from(NOTHING_HERE) }), 'unknown');
+  assert.equal(c({ status: 200, body: Buffer.from(NOTHING_HERE) }), 'app');
+  // Codex checker r1 #2: only the whole known page is a refusal -- never a page that merely contains its heading.
+  assert.equal(c({ body: Buffer.from(`${NOTHING_HERE}<pre>unexpected application output</pre>`) }), 'unknown');
+  assert.equal(c({ body: Buffer.from(NOTHING_HERE.slice(0, 80)) }), 'unknown');
+  assert.equal(c({ body: Buffer.from('<h1>There is nothing here yet</h1><pre>unexpected application output</pre>') }), 'unknown');
+  assert.equal(c({ notServed: undefined, body: Buffer.from(NOTHING_HERE) }), 'unknown'); // by default only Cloudflare's own page (pinned digest)
+  assert.match([...NOT_SERVED_SHA256][0], /^[0-9a-f]{64}$/);
 });

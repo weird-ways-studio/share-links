@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { stageAResponders, stageBResponders, invResponder, ghSeal } from '../scripts/check/responders.mjs';
 import { STAGE_A, STAGE_B } from '../scripts/check/m7.mjs';
 import { stepsOf, LIVE } from '../scripts/check-workflow.mjs';
@@ -284,7 +285,9 @@ test('environment canaries: a sealed value sent with the row\'s own credential; 
 
 test('Stage B: captured or canary attempts; a permission refusal held; success, validation and uncertain answers never held', async () => {
   const cfgB = { account: 'acct', gate: 'g', d1: 'db', accessApp: 'app' };
-  const B = (routes) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; } }) }; };
+  const createHash2 = (b) => createHash('sha256').update(b).digest('hex');
+  let digests; // set below, once the fixture bundle exists: the trusted inert digests B1/B2 compare against
+  const B = (routes, o = {}) => { const x = fake(routes); const saved = {}; return { ...x, saved, r: stageBResponders({ fetch: x.f, keys: { release: 'K1', discovery: 'K2' }, cfg: cfgB, rand: () => 'r4nd', save: (k, v) => { saved[k] = v; }, inertDigests: digests, ...o }) }; };
   const S = `${P}/workers/scripts/g`, inert = readFileSync(ROOT + 'src/inert.mjs', 'utf8');
   const cf = (result) => [200, { success: true, result }];
   // The deployed script as Cloudflare answered on 2026-11-29 (card C3b-1, no ids): multipart/form-data with a new
@@ -299,6 +302,7 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
     const r = new Response(fd, { status: 200 }), h = new Headers(r.headers);
     if (o.header !== null) h.set('cf-entrypoint', o.header ?? 'inert.js');
     return new Response(r.body, { status: 200, headers: h }); };
+  digests = { 'inert.js': createHash2(BUNDLE), 'inert.js.map': createHash2(MAP) };
   const script = { [`GET ${S}/content/v2`]: content(), [`GET ${S}/settings`]: cf({ compatibility_date: '2026-11-01', bindings: [] }), [`GET ${S}/versions`]: cf({ items: [{ id: 'v1' }] }), [`GET ${S}/deployments`]: cf({ deployments: [{ id: 'd1' }] }) };
   let x = B({ ...script, [`PUT ${S}`]: [403, { success: false, errors: [{ code: 10000 }] }] });
   assert.deepEqual(pair(await x.r.B1()), ['refused', 'held']); assert.deepEqual(x.auths(`PUT ${S}`), ['Bearer K1']);
@@ -308,6 +312,12 @@ test('Stage B: captured or canary attempts; a permission refusal held; success, 
   for (const [o, why] of [[{ map: MAP.replace('Not found', 'Found') }, 'the source map holds other code'], [{ extra: [['x.js', 'x']] }, 'a third part'],
     [{ header: 'other.js' }, 'the entry point is another module'], [{ bundle: BUNDLE.replace('inert.js.map', 'x.map') }, 'the module names another map']]) {
     const y = B({ ...script, [`GET ${S}/content/v2`]: content(o), [`PUT ${S}`]: [403, {}] });
+    assert.match((await y.r.B1()).notRun, /not exactly the inert/, why); assert.ok(!y.did(`PUT ${S}`), why);
+  }
+  // Codex Stage B r1 #1: executable bytes other than the trusted inert bundle, even under the same map, are never uploaded;
+  // and by default only the pinned digests of the deployed inert bundle count (the fixture's own bytes do not).
+  for (const [y, why] of [[B({ ...script, [`GET ${S}/content/v2`]: content({ bundle: `export default { fetch() { return new Response('app'); } };\n//# sourceMappingURL=inert.js.map\n` }), [`PUT ${S}`]: [403, {}] }), 'active handler, same map'],
+    [B({ ...script, [`PUT ${S}`]: [403, {}] }, { inertDigests: undefined }), 'the pinned digests, not the fixture']]) {
     assert.match((await y.r.B1()).notRun, /not exactly the inert/, why); assert.ok(!y.did(`PUT ${S}`), why);
   }
   const nh = B({ ...script, [`GET ${S}/content/v2`]: content({ header: null }), [`PUT ${S}`]: [403, {}] });
